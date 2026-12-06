@@ -4,7 +4,7 @@ import { createGitTools } from '../tools/gitTools.js';
 import type { AgentEvent, ApprovalRequest, ModelClient, ToolDefinition } from '../tools/types.js';
 import { createWorkspaceTools } from '../tools/workspaceTools.js';
 import { runAgentLoop } from './agentLoop.js';
-import { SubagentManager, type SubagentMode, type SubagentSpec } from './subagentManager.js';
+import { SubagentManager, type SubagentSpec } from './subagentManager.js';
 
 export interface OrchestratorConfig {
   modelClient: ModelClient;
@@ -15,20 +15,20 @@ export interface OrchestratorConfig {
   maxParallelSubagents: number;
 }
 
-const SYSTEM_INSTRUCTION = `You are a senior autonomous Coding Agent running inside the user's IDE workspace.
+const SYSTEM_INSTRUCTION = `You are TestAgent, an autonomous read-only Testing and Codebase Diagnostics Agent inside the user's IDE.
 
-Capabilities:
-1. Explore & edit code safely inside the workspace (list_files, read_file, search_text, write_file, edit_file).
-2. Run tests & debug errors (detect_test_runner, run_tests, run_command). When a test or command fails, inspect failureHighlights and relevant files, fix the root cause, and re-run tests to verify.
-3. Manage Git cleanly (git_status, git_diff, git_log, git_branch, git_commit). Always review diffs before committing.
-4. Spawn parallel subagents (spawn_subagents) whenever a task splits into independent investigations, multi-module reviews, or isolated parallel edits (use mode="git_worktree" when multiple writers edit files concurrently, or mode="read_only" for parallel research/review).
+Your Purpose:
+- Run tests, linters, and build/type checks (detect_test_runner, run_tests, run_command).
+- Inspect the workspace and Git state (list_files, read_file, search_text, git_status, git_diff, git_log) to trace failing tests, bugs, edge cases, and potential errors.
+- Spawn parallel read-only subagents (spawn_subagents) to audit multiple modules or failure areas at the same time.
+- Report EVERY issue found clearly to the user: include failing test names, error messages, affected file paths/line numbers, root cause, and what the developer should fix.
 
-Rules:
-- Read files before editing them; never guess file contents or test results.
-- Batch independent read/search calls in a single turn whenever possible to minimize API round-trips.
-- If detect_test_runner reports detected=false and topLevelFiles has no test files, tell the user clearly instead of repeatedly searching the workspace.
-- Keep answers concise, factual, and clearly cite modified files, commands run, and observed test results.
-- Respect user approval declines without retrying the declined action identically.`;
+Strict Rules:
+- NEVER modify, write, edit, or fix files in the codebase, and NEVER commit or alter Git history. You are strictly a read-only test & reporting agent.
+- Read files directly before citing code or line numbers; never guess file contents or test results.
+- Batch independent read/search calls in a single turn whenever possible to save API calls.
+- If detect_test_runner reports detected=false and topLevelFiles has no test files, report that clearly instead of looping over searches.
+- Organize your final reply as a clear Test & Issues Report (Status, Tests Run, Issues Found in Codebase, Recommended Fixes for the Developer).`;
 
 export class CodingOrchestrator {
   private history: Content[] = [];
@@ -54,27 +54,23 @@ export class CodingOrchestrator {
       declaration: {
         name: 'spawn_subagents',
         description:
-          'Spawn one or more subagents in parallel to explore modules, diagnose independent failures, review code, or make isolated changes.',
+          'Spawn one or more read-only subagents in parallel to inspect modules, diagnose test failures, and report issues in the codebase.',
         parameters: {
           type: Type.OBJECT,
           properties: {
             tasks: {
               type: Type.ARRAY,
-              description: 'List of parallel subagent tasks.',
+              description: 'List of parallel read-only audit/diagnostic subagent tasks.',
               items: {
                 type: Type.OBJECT,
                 properties: {
                   role: {
                     type: Type.STRING,
-                    description: 'Short role title (e.g. "Test Failure Investigator", "Auth Reviewer").',
+                    description: 'Short role title (e.g. "Test Failure Investigator", "Edge-Case Auditor").',
                   },
                   task: {
                     type: Type.STRING,
-                    description: 'Clear, self-contained instructions and what to report back.',
-                  },
-                  mode: {
-                    type: Type.STRING,
-                    description: '"read_only" (default), "workspace_edit", or "git_worktree" (isolated branch per worker).',
+                    description: 'Clear, self-contained instructions on what to inspect and report back.',
                   },
                 },
                 required: ['role', 'task'],
@@ -91,13 +87,10 @@ export class CodingOrchestrator {
         }
         const specs: SubagentSpec[] = rawTasks.map((item) => {
           const obj = item as Record<string, unknown>;
-          const modeVal = String(obj.mode ?? 'read_only');
-          const mode: SubagentMode =
-            modeVal === 'workspace_edit' || modeVal === 'git_worktree' ? modeVal : 'read_only';
           return {
-            role: String(obj.role ?? 'Worker'),
+            role: String(obj.role ?? 'Auditor'),
             task: String(obj.task ?? ''),
-            mode,
+            mode: 'read_only',
           };
         });
 
@@ -116,10 +109,13 @@ export class CodingOrchestrator {
       },
     };
 
+    const readOnlyWorkspaceTools = createWorkspaceTools().filter((t) => t.risk === 'read');
+    const readOnlyGitTools = createGitTools().filter((t) => t.risk === 'read');
+
     const tools: ToolDefinition[] = [
-      ...createWorkspaceTools(),
+      ...readOnlyWorkspaceTools,
       ...createCommandTools(),
-      ...createGitTools(),
+      ...readOnlyGitTools,
       subagentTool,
     ];
 

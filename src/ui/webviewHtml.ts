@@ -200,18 +200,18 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
   </div>
 
   <div class="btn-row">
-    <button id="quickTestsBtn">Run &amp; Debug Tests</button>
-    <button id="quickGitBtn">Git Summary</button>
-    <button id="quickParallelBtn">Parallel Review</button>
+    <button id="quickTestsBtn">Run &amp; Report Tests</button>
+    <button id="quickGitBtn">Git &amp; Diff Check</button>
+    <button id="quickParallelBtn">Parallel Issue Audit</button>
   </div>
 
   <div id="subagentsPanel" class="subagents">
-    <div class="subagents-title">Parallel Subagents</div>
+    <div class="subagents-title">Parallel Audit Subagents</div>
     <div id="subagentsList"></div>
   </div>
 
   <div id="messages" class="messages">
-    <div class="msg assistant">Ready. Ask me to explore your repo, run and debug failing tests, manage Git commits/branches, or spin up parallel subagents.</div>
+    <div class="msg assistant">Ready. I am TestAgent (read-only): ask me to run your test suite, trace failures, or audit your codebase — I will report all existing issues without modifying any files.</div>
   </div>
 
   <div id="approvalCard" class="approval">
@@ -287,13 +287,13 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     });
 
     document.getElementById('quickTestsBtn').addEventListener('click', () => {
-      sendPrompt('Detect the test runner, run the test suite, and if anything fails, diagnose the root cause and fix it.');
+      sendPrompt('Detect the test runner, run the test suite, inspect any failures, and report all issues found in the codebase without modifying any files.');
     });
     document.getElementById('quickGitBtn').addEventListener('click', () => {
-      sendPrompt('Inspect git status and recent diff, summarize the changes, and suggest a clean commit message.');
+      sendPrompt('Inspect git status and diff, summarize the current changes, and report any issues you spot without modifying files.');
     });
     document.getElementById('quickParallelBtn').addEventListener('click', () => {
-      sendPrompt('Spawn parallel read-only subagents to review this project for bugs, missing tests, and code quality issues.');
+      sendPrompt('Spawn parallel read-only subagents to scan this codebase for bugs, failing edge cases, and missing tests, and report all issues found without modifying files.');
     });
 
     document.getElementById('approveBtn').addEventListener('click', () => {

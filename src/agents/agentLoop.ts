@@ -116,7 +116,36 @@ export async function runAgentLoop(params: RunAgentLoopParams): Promise<RunAgent
   }
 
   if (!finalText && stepsUsed >= maxSteps) {
-    finalText = `Reached maximum step limit (${maxSteps}) after ${toolCallsExecuted} tool calls. Summarize or ask me to continue.`;
+    try {
+      const summaryContents: Content[] = [
+        ...contents,
+        {
+          role: 'user',
+          parts: [
+            {
+              text: 'You reached the maximum step limit. Do not call any tools. Summarize all test results, errors, and issues found in the codebase so far.',
+            },
+          ],
+        },
+      ];
+      const summaryTurn = await params.modelClient.generateTurn({
+        model: params.model,
+        systemInstruction: params.systemInstruction,
+        contents: summaryContents,
+        tools: [],
+        signal: params.toolContext.signal,
+      });
+      if (summaryTurn.text?.trim()) {
+        finalText = summaryTurn.text.trim();
+        contents.push({ role: 'model', parts: [{ text: finalText }] });
+      }
+    } catch {
+      // Fall back to static notice if summary call fails
+    }
+
+    if (!finalText) {
+      finalText = `Reached maximum step limit (${maxSteps}) after ${toolCallsExecuted} tool calls. Ask me to continue or summarize.`;
+    }
   }
 
   return {

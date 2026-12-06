@@ -76,7 +76,6 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       model: cfg.get<string>('model') || 'gemini-3.5-flash-lite',
       subagentModel: cfg.get<string>('subagentModel') || 'gemini-3.5-flash-lite',
       maxParallelSubagents: cfg.get<number>('maxParallelSubagents', 4),
-      autoApproveWrites: cfg.get<boolean>('autoApproveWrites', false),
       autoApproveTests: cfg.get<boolean>('autoApproveTests', false),
     };
   }
@@ -100,10 +99,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private async requestApproval(req: ApprovalRequest): Promise<boolean> {
-    const { autoApproveWrites, autoApproveTests } = this.getConfig();
-    if (req.risk === 'write' && autoApproveWrites) {
-      return true;
-    }
+    const { autoApproveTests } = this.getConfig();
     if (req.toolName === 'run_tests' && autoApproveTests) {
       return true;
     }

@@ -17,14 +17,14 @@ export function activate(context: vscode.ExtensionContext): void {
         await sidebarProvider.refreshState();
       }
     }),
-    vscode.commands.registerCommand('multiAgentCoder.runAndFixTests', async () => {
+    vscode.commands.registerCommand('multiAgentCoder.runAndReportTests', async () => {
       await sidebarProvider.triggerPrompt(
-        'Detect the test runner, run the test suite, and if any tests fail, diagnose the root cause and fix them.'
+        'Detect the test runner, run the test suite, inspect any failures, and report all issues found in the codebase without modifying any files.'
       );
     }),
     vscode.commands.registerCommand('multiAgentCoder.gitSummary', async () => {
       await sidebarProvider.triggerPrompt(
-        'Inspect git status and diff, summarize the changes, and help me commit if ready.'
+        'Inspect git status and diff, summarize the current changes, and report any issues you spot without modifying files.'
       );
     })
   );

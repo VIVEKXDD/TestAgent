@@ -4,9 +4,11 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { after, before, test } from 'node:test';
 import type { Content, FunctionDeclaration } from '@google/genai';
+import { runAgentLoop } from '../agents/agentLoop.js';
 import { CodingOrchestrator } from '../agents/orchestrator.js';
 import { runWithConcurrency } from '../agents/subagentManager.js';
 import { parseRetryDelayMs, withRateLimitRetry } from '../gemini/client.js';
+import { createWorkspaceTools } from '../tools/workspaceTools.js';
 import type { AgentEvent, ModelClient, ModelTurnResult } from '../tools/types.js';
 
 let tempDir: string;
@@ -53,6 +55,13 @@ test('CodingOrchestrator delegates parallel read_only subagents with restricted 
           functionCalls: [],
         };
       }
+
+      const orchestratorTools = params.tools.map((t) => t.name ?? '');
+      assert.ok(orchestratorTools.includes('run_tests'));
+      assert.ok(!orchestratorTools.includes('write_file'));
+      assert.ok(!orchestratorTools.includes('edit_file'));
+      assert.ok(!orchestratorTools.includes('git_commit'));
+      assert.ok(!orchestratorTools.includes('git_branch'));
 
       this.orchestratorTurn += 1;
       if (this.orchestratorTurn === 1) {
@@ -127,4 +136,34 @@ test('withRateLimitRetry parses retryDelay and recovers from transient 429 error
   assert.equal(attempts, 2);
   assert.equal(statuses.length, 1);
   assert.match(statuses[0], /Rate limit reached/i);
+});
+
+test('runAgentLoop summarizes findings cleanly when maxSteps is reached', async () => {
+  const readOnlyTools = createWorkspaceTools().filter((t) => t.risk === 'read');
+  let callCount = 0;
+
+  const client: ModelClient = {
+    async generateTurn(params) {
+      callCount += 1;
+      if (params.tools.length === 0) {
+        return { text: 'Summary: found 1 issue in index.ts.', functionCalls: [] };
+      }
+      return {
+        functionCalls: [{ id: `c-${callCount}`, name: 'list_files', args: {} }],
+      };
+    },
+  };
+
+  const result = await runAgentLoop({
+    modelClient: client,
+    model: 'gemini-3.5-flash-lite',
+    systemInstruction: 'TestAgent',
+    userPrompt: 'Check workspace',
+    tools: readOnlyTools,
+    maxSteps: 2,
+    toolContext: { rootDir: tempDir, agentId: 'test' },
+  });
+
+  assert.equal(result.stepsUsed, 2);
+  assert.equal(result.text, 'Summary: found 1 issue in index.ts.');
 });

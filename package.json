@@ -1,7 +1,7 @@
 {
   "name": "multi-agent-coder",
-  "displayName": "Coding Agents (Gemini Multi-Agent)",
-  "description": "Gemini-powered coding agent extension that runs tests, debugs errors, manages Git, and spawns parallel subagents.",
+  "displayName": "TestAgent (Gemini Test & Diagnostics)",
+  "description": "Read-only Gemini test agent extension that runs tests, diagnoses failures, spawns parallel audit subagents, and reports codebase issues without modifying files.",
   "version": "0.1.0",
   "publisher": "local-dev",
   "engines": {
@@ -17,7 +17,7 @@
     "onView:multiAgentCoder.sidebar",
     "onCommand:multiAgentCoder.openChat",
     "onCommand:multiAgentCoder.setApiKey",
-    "onCommand:multiAgentCoder.runAndFixTests",
+    "onCommand:multiAgentCoder.runAndReportTests",
     "onCommand:multiAgentCoder.gitSummary"
   ],
   "main": "./dist/extension.js",
@@ -26,7 +26,7 @@
       "activitybar": [
         {
           "id": "multiAgentCoder",
-          "title": "Coding Agents",
+          "title": "TestAgent",
           "icon": "media/agent-icon.svg"
         }
       ]
@@ -36,30 +36,30 @@
         {
           "type": "webview",
           "id": "multiAgentCoder.sidebar",
-          "name": "Agent Chat"
+          "name": "TestAgent Chat"
         }
       ]
     },
     "commands": [
       {
         "command": "multiAgentCoder.openChat",
-        "title": "Coding Agents: Open Agent Chat"
+        "title": "TestAgent: Open Agent Chat"
       },
       {
         "command": "multiAgentCoder.setApiKey",
-        "title": "Coding Agents: Set Gemini API Key"
+        "title": "TestAgent: Set Gemini API Key"
       },
       {
-        "command": "multiAgentCoder.runAndFixTests",
-        "title": "Coding Agents: Run & Debug Tests"
+        "command": "multiAgentCoder.runAndReportTests",
+        "title": "TestAgent: Run Tests & Report Issues"
       },
       {
         "command": "multiAgentCoder.gitSummary",
-        "title": "Coding Agents: Git Status & Commit"
+        "title": "TestAgent: Check Git Status & Diff"
       }
     ],
     "configuration": {
-      "title": "Coding Agents",
+      "title": "TestAgent",
       "properties": {
         "multiAgentCoder.model": {
           "type": "string",
@@ -77,11 +77,6 @@
           "minimum": 1,
           "maximum": 8,
           "description": "Maximum number of subagents to run concurrently."
-        },
-        "multiAgentCoder.autoApproveWrites": {
-          "type": "boolean",
-          "default": false,
-          "description": "Automatically approve file write/edit operations without prompting."
         },
         "multiAgentCoder.autoApproveTests": {
           "type": "boolean",
