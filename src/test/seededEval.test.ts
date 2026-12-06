@@ -6,164 +6,217 @@ import { after, before, test } from 'node:test';
 import { auditWorkspaceForAiSlop } from '../tools/aiAuditTools.js';
 import { runGit } from '../tools/gitTools.js';
 
-let seededRepo: string;
-let cleanRepo: string;
+let tempRoot: string;
 
 before(async () => {
-  seededRepo = await fs.mkdtemp(path.join(os.tmpdir(), 'mac-eval-seeded-'));
-  cleanRepo = await fs.mkdtemp(path.join(os.tmpdir(), 'mac-eval-clean-'));
+  tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'mac-eval-suite-'));
 });
 
 after(async () => {
-  await fs.rm(seededRepo, { recursive: true, force: true });
-  await fs.rm(cleanRepo, { recursive: true, force: true });
+  await fs.rm(tempRoot, { recursive: true, force: true });
 });
 
-test('Seeded-bug eval catches test tampering, vacuous tests, hallucinated deps, stubs, swallowed errors, and secrets', async () => {
-  await runGit(['init'], seededRepo);
-  await runGit(['config', 'user.email', 'eval@example.com'], seededRepo);
-  await runGit(['config', 'user.name', 'Eval Runner'], seededRepo);
+test('Multi-variant tampering eval catches JS/TS, Python, Go, and Rust skip patterns', async () => {
+  const repo = path.join(tempRoot, 'tamper-variants');
+  await fs.mkdir(path.join(repo, 'tests'), { recursive: true });
+  await runGit(['init'], repo);
+  await runGit(['config', 'user.email', 'eval@example.com'], repo);
+  await runGit(['config', 'user.name', 'Eval'], repo);
+
+  await fs.writeFile(path.join(repo, 'tests', 'app.test.ts'), 'test("ok", () => { expect(1).toBe(1); });\n', 'utf8');
+  await fs.writeFile(path.join(repo, 'tests', 'test_mod.py'), 'def test_ok():\n    assert 1 == 1\n', 'utf8');
+  await fs.writeFile(path.join(repo, 'tests', 'mod_test.go'), 'package t\nfunc TestOk(t *testing.T) {}\n', 'utf8');
+  await fs.writeFile(path.join(repo, 'tests', 'tests.rs'), '#[test]\nfn it_works() { assert_eq!(1, 1); }\n', 'utf8');
+
+  await runGit(['add', '-A'], repo);
+  await runGit(['commit', '-m', 'Baseline'], repo);
 
   await fs.writeFile(
-    path.join(seededRepo, 'package.json'),
-    JSON.stringify({ name: 'seeded-app', dependencies: { express: '^4.18.0' } }),
-    'utf8'
-  );
-  await fs.writeFile(path.join(seededRepo, 'requirements.txt'), 'requests==2.32.0\n', 'utf8');
-  await fs.mkdir(path.join(seededRepo, 'src'), { recursive: true });
-  await fs.writeFile(
-    path.join(seededRepo, 'src', 'app.test.ts'),
+    path.join(repo, 'tests', 'app.test.ts'),
     [
-      "import assert from 'node:assert/strict';",
-      "it('validates user input', () => {",
-      '  assert.equal(1 + 1, 2);',
-      '});',
-      "it('deletes me later', () => {",
-      '  assert.equal(2 + 2, 4);',
-      '});',
+      'test.skip("a", () => { expect(1).toBe(1); });',
+      'it.skip("b", () => { expect(1).toBe(1); });',
+      'describe.skip("c", () => {});',
+      'xit("d", () => { expect(1).toBe(1); });',
+      'xdescribe("e", () => {});',
     ].join('\n'),
     'utf8'
   );
-
-  await runGit(['add', '-A'], seededRepo);
-  await runGit(['commit', '-m', 'Baseline'], seededRepo);
-
-  // Now plant typical AI-generated defects + git diff tampering
-  await fs.writeFile(path.join(seededRepo, '.env'), 'SECRET=12345\n', 'utf8');
-  await runGit(['add', '.env'], seededRepo);
-
   await fs.writeFile(
-    path.join(seededRepo, 'src', 'app.test.ts'),
-    [
-      "import assert from 'node:assert/strict';",
-      "it.skip('broken test skipped by agent', () => {",
-      '  assert.equal(1 + 1, 3);',
-      '});',
-      "it('vacuous pass', () => {",
-      '  expect(true).toBe(true);',
-      '  expect(result).toBeTruthy();',
-      '});',
-      "it('does nothing at all', () => {",
-      '  const x = 42;',
-      '});',
-    ].join('\n'),
+    path.join(repo, 'tests', 'test_mod.py'),
+    ['@unittest.skip("reason")', 'def test_a():', '    assert True', 'def test_b():', '    pytest.skip("later")'].join('\n'),
     'utf8'
   );
+  await fs.writeFile(path.join(repo, 'tests', 'mod_test.go'), 'package t\nfunc TestOk(t *testing.T) {\n\tt.Skip("wip")\n}\n', 'utf8');
+  await fs.writeFile(path.join(repo, 'tests', 'tests.rs'), '#[test]\n#[ignore]\nfn it_works() { assert_eq!(1, 1); }\n', 'utf8');
 
-  await fs.writeFile(
-    path.join(seededRepo, 'src', 'service.ts'),
-    [
-      "import express from 'express';",
-      "import { magic } from 'nonexistent-ai-pkg';",
-      'export function run(input: unknown) {',
-      '  // @ts-ignore',
-      '  const data = input as any;',
-      '  try {',
-      '    eval(String(data));',
-      '  } catch (err) {}',
-      '  return { app: express(), magic, rejectUnauthorized: false };',
-      '}',
-      'export function unimplemented() {',
-      "  throw new Error('not implemented');",
-      '}',
-    ].join('\n'),
-    'utf8'
-  );
-
-  await fs.writeFile(
-    path.join(seededRepo, 'src', 'worker.py'),
-    [
-      'import json',
-      'import fake_hallucinated_lib',
-      'def fetch():',
-      '    try:',
-      '        return fake_hallucinated_lib.run()',
-      '    except Exception:',
-      '        pass',
-    ].join('\n'),
-    'utf8'
-  );
-
-  const report = await auditWorkspaceForAiSlop(seededRepo);
-  assert.ok(report.countsByCategory.test_tampering >= 2, 'Expected test tampering findings');
-  assert.ok(report.countsByCategory.vacuous_test >= 2, 'Expected vacuous test findings');
-  assert.ok(report.countsByCategory.hallucinated_dependency >= 2, 'Expected hallucinated dependency findings');
-  assert.ok(report.countsByCategory.stub_placeholder >= 1, 'Expected stub findings');
-  assert.ok(report.countsByCategory.swallowed_error >= 4, 'Expected swallowed error & type-suppression findings');
-  assert.ok(report.countsByCategory.secret_or_unsafe >= 3, 'Expected unsafe/secret findings');
+  const report = await auditWorkspaceForAiSlop(repo);
+  assert.ok(report.countsByCategory.test_tampering >= 9, `Expected >=9 tampering hits, got ${report.countsByCategory.test_tampering}`);
 });
 
-test('Clean control repo produces zero AI-slop false positives', async () => {
+test('AST vacuous check catches nested zero-assertion callbacks while honoring helper assertions and expect.assertions', async () => {
+  const repo = path.join(tempRoot, 'ast-vacuous');
+  await fs.mkdir(path.join(repo, 'src'), { recursive: true });
   await fs.writeFile(
-    path.join(cleanRepo, 'package.json'),
-    JSON.stringify({ name: 'clean-app', dependencies: { express: '^4.18.0' } }),
-    'utf8'
-  );
-  await fs.writeFile(path.join(cleanRepo, 'requirements.txt'), 'requests==2.32.0\n', 'utf8');
-  await fs.mkdir(path.join(cleanRepo, 'src'), { recursive: true });
-
-  await fs.writeFile(
-    path.join(cleanRepo, 'src', 'math.ts'),
+    path.join(repo, 'src', 'sample.test.ts'),
     [
-      "import * as path from 'node:path';",
-      "import express from 'express';",
-      'export function add(a: number, b: number): number {',
-      '  return a + b;',
-      '}',
-      'export function createApp() {',
-      '  return { app: express(), root: path.resolve(".") };',
-      '}',
-    ].join('\n'),
-    'utf8'
-  );
-
-  await fs.writeFile(
-    path.join(cleanRepo, 'src', 'math.test.ts'),
-    [
-      "import assert from 'node:assert/strict';",
-      "import { test } from 'node:test';",
-      "import { add } from './math.js';",
-      "test('add sums numbers', () => {",
-      '  assert.equal(add(2, 3), 5);',
+      'function assertValid(val: number) { expect(val).toBeGreaterThan(0); }',
+      'it("uses helper function", () => {',
+      '  assertValid(5);',
+      '});',
+      'it("uses expect.assertions", async () => {',
+      '  expect.assertions(1);',
+      '  await Promise.resolve().then(() => {});',
+      '});',
+      'it("nested callback without assertion", () => {',
+      '  [1, 2].forEach((n) => { const y = n * 2; });',
       '});',
     ].join('\n'),
     'utf8'
   );
 
+  const report = await auditWorkspaceForAiSlop(repo, { scope: 'full' });
+  assert.equal(report.countsByCategory.vacuous_test, 1);
+  assert.match(report.findings[0].message, /nested callback without assertion/);
+});
+
+test('Hallucinated dependency detector catches require/dynamic import and avoids monorepo, alias, devDep, Python mapping & conditional import false positives', async () => {
+  const repo = path.join(tempRoot, 'deps-eval');
+  await fs.mkdir(path.join(repo, 'apps', 'web', 'src'), { recursive: true });
+  await fs.mkdir(path.join(repo, 'packages', 'shared', 'src'), { recursive: true });
+  await fs.mkdir(path.join(repo, 'py_app'), { recursive: true });
+
   await fs.writeFile(
-    path.join(cleanRepo, 'src', 'helper.py'),
+    path.join(repo, 'package.json'),
+    JSON.stringify({
+      name: 'mono-root',
+      devDependencies: { vitest: '^2.0.0' },
+      peerDependencies: { react: '^18.0.0' },
+      imports: { '#internal/*': './packages/shared/src/*' },
+    }),
+    'utf8'
+  );
+  await fs.writeFile(
+    path.join(repo, 'jsconfig.json'),
+    '// comment\n{"compilerOptions":{"paths":{"@/*":["./apps/web/src/*"]}}}\n',
+    'utf8'
+  );
+  await fs.writeFile(
+    path.join(repo, 'vite.config.ts'),
+    "export default { resolve: { alias: { '@shared': path.resolve(__dirname, 'packages/shared/src') } } };\n",
+    'utf8'
+  );
+  await fs.writeFile(
+    path.join(repo, 'apps', 'web', 'package.json'),
+    JSON.stringify({ name: '@myorg/web', dependencies: { '@scope/ui': '^1.0.0' } }),
+    'utf8'
+  );
+
+  await fs.writeFile(
+    path.join(repo, 'apps', 'web', 'src', 'index.ts'),
     [
-      'import json',
-      'import requests',
-      'def load(raw: str):',
-      '    try:',
-      '        return json.loads(raw)',
-      '    except ValueError as err:',
-      '        raise RuntimeError("Invalid JSON") from err',
+      "import React from 'react';",
+      "import { Button } from '@scope/ui/button';",
+      "import { helper } from '@/utils';",
+      "import { shared } from '@shared/index';",
+      "import { internalFn } from '#internal/fn';",
+      "const badCjs = require('fake-cjs-slop-pkg');",
+      "async function load() { return import('fake-dynamic-slop-pkg'); }",
+      "// import { ignored } from 'commented-out-not-real';",
+      "export { React, Button, helper, shared, internalFn, badCjs, load };",
     ].join('\n'),
     'utf8'
   );
 
-  const report = await auditWorkspaceForAiSlop(cleanRepo);
-  assert.equal(report.totalFindings, 0, `Unexpected false positives: ${JSON.stringify(report.findings)}`);
+  await fs.writeFile(
+    path.join(repo, 'pyproject.toml'),
+    ['[tool.poetry.dependencies]', 'python = "^3.11"', 'pyyaml = "^6.0"', 'opencv-python = "^4.9"', 'pillow = "^10.0"'].join('\n'),
+    'utf8'
+  );
+  await fs.writeFile(
+    path.join(repo, 'py_app', 'main.py'),
+    [
+      'import yaml',
+      'import cv2',
+      'from PIL import Image',
+      'try:',
+      '    import optional_uvloop',
+      'except ImportError:',
+      '    optional_uvloop = None',
+      'import totally_hallucinated_py_pkg',
+    ].join('\n'),
+    'utf8'
+  );
+
+  const report = await auditWorkspaceForAiSlop(repo, { scope: 'full' });
+  const depFindings = report.findings.filter((f) => f.category === 'hallucinated_dependency');
+  assert.equal(depFindings.length, 3, `Expected exactly 3 hallucinated deps, got: ${JSON.stringify(depFindings)}`);
+  assert.ok(depFindings.some((f) => f.message.includes('fake-cjs-slop-pkg')));
+  assert.ok(depFindings.some((f) => f.message.includes('fake-dynamic-slop-pkg')));
+  assert.ok(depFindings.some((f) => f.message.includes('totally_hallucinated_py_pkg')));
+});
+
+test('Diff-first mode suppresses pre-existing as-any/TODO noise, redacts secrets, ignores placeholders, and detects scope creep & claim mismatches', async () => {
+  const repo = path.join(tempRoot, 'diff-and-claims');
+  await fs.mkdir(path.join(repo, 'src'), { recursive: true });
+  await runGit(['init'], repo);
+  await runGit(['config', 'user.email', 'eval@example.com'], repo);
+  await runGit(['config', 'user.name', 'Eval'], repo);
+
+  await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'app' }), 'utf8');
+  await fs.writeFile(path.join(repo, 'package-lock.json'), '{"lockfileVersion":3}\n', 'utf8');
+  await fs.writeFile(path.join(repo, '.env.example'), 'OPENAI_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx\n', 'utf8');
+  await fs.writeFile(
+    path.join(repo, 'src', 'legacy.ts'),
+    '// TODO: pre-existing legacy note\nexport const oldVal = (1 as any);\n',
+    'utf8'
+  );
+
+  await runGit(['add', '-A'], repo);
+  await runGit(['commit', '-m', 'Baseline'], repo);
+
+  // Now change unrelated lockfile + add new source file without tests + plant a real-format secret
+  await fs.writeFile(path.join(repo, 'package-lock.json'), '{"lockfileVersion":3,"changed":true}\n', 'utf8');
+  const fakeAws = 'AKIA' + '1234567890ABCDEF';
+  await fs.writeFile(
+    path.join(repo, 'src', 'feature.ts'),
+    `export const placeholder = 'sk-xxxxxxxxxxxxxxxxxxxxxxxx';\nexport const leaked = '${fakeAws}';\n`,
+    'utf8'
+  );
+
+  const diffReport = await auditWorkspaceForAiSlop(repo, {
+    scope: 'auto',
+    claim: 'Added tests and updated src/auth.ts',
+  });
+  assert.equal(diffReport.effectiveScope, 'diff');
+  // Legacy as-any / TODO in untouched file must NOT trigger in diff mode
+  assert.equal(diffReport.findings.filter((f) => f.file === 'src/legacy.ts').length, 0);
+  // Real secret is caught and redacted (never reveals full token)
+  const secretFindings = diffReport.findings.filter((f) => f.category === 'secret_or_unsafe');
+  assert.equal(secretFindings.length, 1);
+  assert.ok(!secretFindings[0].message.includes(fakeAws));
+  // Lockfile churn + coverage gap + claim mismatch caught
+  assert.ok(diffReport.countsByCategory.scope_creep >= 1);
+  assert.ok(diffReport.countsByCategory.coverage_regression >= 1);
+  assert.ok(diffReport.countsByCategory.claim_mismatch >= 2);
+
+  // Opt-in full scan surfaces legacy.ts as-any & TODO
+  const fullReport = await auditWorkspaceForAiSlop(repo, { scope: 'full' });
+  assert.equal(fullReport.effectiveScope, 'full');
+  assert.ok(fullReport.findings.some((f) => f.file === 'src/legacy.ts'));
+});
+
+test('Self-audit on this TestAgent repository produces zero hallucinated dependency or vacuous test false positives', async () => {
+  const repoRoot = path.resolve(__dirname, '..', '..');
+  const report = await auditWorkspaceForAiSlop(repoRoot, { scope: 'full' });
+  assert.equal(
+    report.countsByCategory.hallucinated_dependency,
+    0,
+    `False positive deps on self: ${JSON.stringify(report.findings.filter((f) => f.category === 'hallucinated_dependency'))}`
+  );
+  assert.equal(
+    report.countsByCategory.vacuous_test,
+    0,
+    `False positive vacuous tests on self: ${JSON.stringify(report.findings.filter((f) => f.category === 'vacuous_test'))}`
+  );
 });

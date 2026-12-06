@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Type } from '@google/genai';
 import { assertNoSymlinkEscape, resolveSafePath, toWorkspaceRelative } from './pathUtils.js';
+import { detectPromptInjectionSignals } from './promptGuard.js';
 import type { ToolContext, ToolDefinition } from './types.js';
 
 const IGNORED_DIRS = new Set([
@@ -124,12 +125,14 @@ export function createWorkspaceTools(): ToolDefinition[] {
       const endLine = Math.min(lines.length, Number(args.endLine ?? startLine + 199));
       const slice = lines.slice(startLine - 1, endLine);
       const numbered = slice.map((line, i) => `${startLine + i}: ${line}`).join('\n');
+      const injectionWarnings = detectPromptInjectionSignals(numbered);
       return {
         path: toWorkspaceRelative(ctx.rootDir, target),
         totalLines: lines.length,
         startLine,
         endLine,
         content: numbered,
+        ...(injectionWarnings.length > 0 ? { promptInjectionWarnings: injectionWarnings } : {}),
       };
     },
   };

@@ -187,7 +187,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       ]);
 
       const lines: string[] = [
-        '### Instant Local Audit Report (Zero-AI Deterministic Scan)',
+        `### Instant Local Audit Report (Zero-AI Scan — scope: \`${audit.effectiveScope}\`)`,
         '',
         `- **Detected Test Runner:** ${runner.detected ? `\`${runner.command}\` (${runner.framework})` : 'None detected'}`,
       ];

@@ -1,9 +1,18 @@
 import * as fs from 'node:fs/promises';
-import { builtinModules } from 'node:module';
 import * as path from 'node:path';
 import { Type } from '@google/genai';
+import {
+  extractPackageRoot,
+  isPythonModuleDeclared,
+  loadDeclaredNpmManifests,
+  loadDeclaredPythonManifests,
+  NODE_BUILTINS,
+  type NpmWorkspaceManifests,
+  type PythonWorkspaceManifests,
+} from './dependencyResolver.js';
 import { runGit } from './gitTools.js';
 import { toWorkspaceRelative } from './pathUtils.js';
+import { analyzeJsTsWithAst } from './tsAstAudit.js';
 import type { ToolDefinition } from './types.js';
 
 export type AuditCategory =
@@ -13,7 +22,11 @@ export type AuditCategory =
   | 'stub_placeholder'
   | 'swallowed_error'
   | 'secret_or_unsafe'
-  | 'scope_creep';
+  | 'scope_creep'
+  | 'coverage_regression'
+  | 'claim_mismatch';
+
+export type AuditScope = 'auto' | 'diff' | 'full';
 
 export interface AuditFinding {
   category: AuditCategory;
@@ -25,6 +38,7 @@ export interface AuditFinding {
 }
 
 export interface AuditReport {
+  effectiveScope: 'diff' | 'full';
   scannedFiles: number;
   totalFindings: number;
   countsByCategory: Record<AuditCategory, number>;
@@ -46,20 +60,11 @@ const IGNORED_DIRS = new Set([
   'coverage',
 ]);
 
-const NODE_BUILTINS = new Set<string>([
-  ...builtinModules,
-  ...builtinModules.map((m) => (m.startsWith('node:') ? m.slice(5) : `node:${m}`)),
-  'vscode',
-]);
-
-const PYTHON_STDLIB = new Set([
-  'abc', 'argparse', 'asyncio', 'collections', 'contextlib', 'copy', 'csv',
-  'dataclasses', 'datetime', 'enum', 'functools', 'glob', 'hashlib', 'hmac',
-  'http', 'inspect', 'io', 'itertools', 'json', 'logging', 'math',
-  'multiprocessing', 'os', 'pathlib', 'pdb', 'random', 're', 'secrets',
-  'shutil', 'socket', 'sqlite3', 'subprocess', 'sys', 'tempfile', 'threading',
-  'time', 'traceback', 'typing', 'unittest', 'urllib', 'uuid', 'warnings',
-]);
+const SEVERITY_RANK: Record<AuditFinding['severity'], number> = {
+  high: 0,
+  medium: 1,
+  low: 2,
+};
 
 function isTestFile(relPath: string): boolean {
   const lower = relPath.toLowerCase();
@@ -67,8 +72,17 @@ function isTestFile(relPath: string): boolean {
     /(^|\/)(test|tests|__tests__|spec|specs)\//.test(lower) ||
     /\.(test|spec)\.[jt]sx?$/.test(lower) ||
     /(^|\/)test_[^/]+\.py$/.test(lower) ||
-    /_test\.(py|go)$/.test(lower)
+    /_test\.(py|go)$/.test(lower) ||
+    /(^|\/)tests?\.rs$/.test(lower)
   );
+}
+
+function isFixtureFile(relPath: string): boolean {
+  return /(^|\/)(fixtures?|mocks?|__fixtures__|__mocks__|testdata)\//i.test(relPath);
+}
+
+function isJsTsFile(relPath: string): boolean {
+  return /\.(ts|tsx|js|jsx|mjs|cjs)$/i.test(relPath);
 }
 
 function isSourceCodeFile(relPath: string): boolean {
@@ -78,12 +92,12 @@ function isSourceCodeFile(relPath: string): boolean {
 async function listWorkspaceFiles(rootDir: string): Promise<string[]> {
   const files: string[] = [];
   const walk = async (dir: string) => {
-    if (files.length >= 600) {
+    if (files.length >= 1000) {
       return;
     }
     const entries = await fs.readdir(dir, { withFileTypes: true });
     for (const entry of entries) {
-      if (files.length >= 600) {
+      if (files.length >= 1000) {
         break;
       }
       if (IGNORED_DIRS.has(entry.name)) {
@@ -101,165 +115,146 @@ async function listWorkspaceFiles(rootDir: string): Promise<string[]> {
   return files;
 }
 
-function extractPackageRoot(specifier: string): string {
-  if (specifier.startsWith('@')) {
-    const parts = specifier.split('/');
-    return parts.length >= 2 ? `${parts[0]}/${parts[1]}` : specifier;
-  }
-  return specifier.split('/')[0];
+interface ParsedDiffInfo {
+  hasDiff: boolean;
+  changedFiles: Set<string>;
+  addedLinesByFile: Map<string, Set<number>>;
+  rawDiffLines: string[];
 }
 
-async function loadDeclaredNpmDeps(rootDir: string): Promise<{
-  hasPackageJson: boolean;
-  deps: Set<string>;
-  aliasPrefixes: string[];
-}> {
-  const deps = new Set<string>();
-  const aliasPrefixes: string[] = [];
-  let hasPackageJson = false;
+async function loadGitDiffInfo(rootDir: string, diffBase?: string): Promise<ParsedDiffInfo> {
+  const empty: ParsedDiffInfo = {
+    hasDiff: false,
+    changedFiles: new Set(),
+    addedLinesByFile: new Map(),
+    rawDiffLines: [],
+  };
 
-  try {
-    const raw = await fs.readFile(path.join(rootDir, 'package.json'), 'utf8');
-    const pkg = JSON.parse(raw) as {
-      name?: string;
-      dependencies?: Record<string, string>;
-      devDependencies?: Record<string, string>;
-      peerDependencies?: Record<string, string>;
-      optionalDependencies?: Record<string, string>;
-    };
-    hasPackageJson = true;
-    if (pkg.name) {
-      deps.add(pkg.name);
-    }
-    for (const group of [pkg.dependencies, pkg.devDependencies, pkg.peerDependencies, pkg.optionalDependencies]) {
-      if (group) {
-        for (const key of Object.keys(group)) {
-          deps.add(key);
-        }
+  const diffArgs = diffBase ? ['diff', '-U0', diffBase] : ['diff', '-U0', 'HEAD'];
+  let diffRes = await runGit(diffArgs, rootDir);
+  if (!diffRes.ok && !diffBase) {
+    diffRes = await runGit(['diff', '-U0', '--cached'], rootDir);
+  }
+  if (!diffRes.ok || !diffRes.stdout.trim()) {
+    return empty;
+  }
+
+  const rawDiffLines = diffRes.stdout.split(/\r?\n/);
+  const changedFiles = new Set<string>();
+  const addedLinesByFile = new Map<string, Set<number>>();
+
+  let currentFile = '';
+  let newLineCursor = 0;
+
+  for (const line of rawDiffLines) {
+    if (line.startsWith('+++ b/')) {
+      currentFile = line.slice(6).trim();
+      changedFiles.add(currentFile);
+      if (!addedLinesByFile.has(currentFile)) {
+        addedLinesByFile.set(currentFile, new Set());
       }
+      continue;
     }
-  } catch {
-    // No package.json at root
+    const hunkMatch = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunkMatch) {
+      newLineCursor = Number(hunkMatch[1]);
+      continue;
+    }
+    if (!currentFile || line.startsWith('---') || line.startsWith('+++')) {
+      continue;
+    }
+    if (line.startsWith('+')) {
+      addedLinesByFile.get(currentFile)?.add(newLineCursor);
+      newLineCursor += 1;
+    } else if (!line.startsWith('-')) {
+      newLineCursor += 1;
+    }
   }
 
-  try {
-    const rawTs = await fs.readFile(path.join(rootDir, 'tsconfig.json'), 'utf8');
-    const pathMatches = rawTs.matchAll(/"([^"*]+)\*"\s*:/g);
-    for (const m of pathMatches) {
-      aliasPrefixes.push(m[1]);
-    }
-  } catch {
-    // No tsconfig.json
-  }
-
-  return { hasPackageJson, deps, aliasPrefixes };
-}
-
-async function loadDeclaredPythonDeps(rootDir: string, allFilesRel: string[]): Promise<{
-  hasManifest: boolean;
-  deps: Set<string>;
-}> {
-  const deps = new Set<string>();
-  let hasManifest = false;
-
-  for (const rel of allFilesRel) {
-    if (rel.endsWith('.py')) {
-      const base = path.basename(rel, '.py');
-      deps.add(base);
-      const top = rel.split('/')[0];
-      if (top) {
-        deps.add(top);
+  // Also include untracked source/test files as changed files
+  const statusRes = await runGit(['status', '--porcelain=v1'], rootDir);
+  if (statusRes.ok && statusRes.stdout.trim()) {
+    for (const sLine of statusRes.stdout.split(/\r?\n/)) {
+      if (sLine.startsWith('?? ')) {
+        changedFiles.add(sLine.slice(3).trim());
       }
     }
   }
 
-  try {
-    const req = await fs.readFile(path.join(rootDir, 'requirements.txt'), 'utf8');
-    hasManifest = true;
-    for (const line of req.split(/\r?\n/)) {
-      const clean = line.replace(/#.*$/, '').trim();
-      const m = clean.match(/^([a-zA-Z0-9_.-]+)/);
-      if (m) {
-        deps.add(m[1].toLowerCase().replace(/-/g, '_'));
-      }
-    }
-  } catch {
-    // No requirements.txt
-  }
-
-  try {
-    const py = await fs.readFile(path.join(rootDir, 'pyproject.toml'), 'utf8');
-    hasManifest = true;
-    for (const m of py.matchAll(/["']([a-zA-Z0-9_.-]+)(?:[<>=!~;\s\["']|$)/g)) {
-      deps.add(m[1].toLowerCase().replace(/-/g, '_'));
-    }
-  } catch {
-    // No pyproject.toml
-  }
-
-  return { hasManifest, deps };
+  return {
+    hasDiff: changedFiles.size > 0,
+    changedFiles,
+    addedLinesByFile,
+    rawDiffLines,
+  };
 }
 
-function scanVacuousTests(relPath: string, content: string, findings: AuditFinding[]): void {
+function isPlaceholderSecret(value: string): boolean {
+  return /(xxxx+|your[_-]|example|dummy|sample|placeholder|replace[_-]?me|changeme|<[^>]+>|test[_-]?key|0{6,})/i.test(
+    value
+  );
+}
+
+function redactSecret(match: string): string {
+  if (match.length <= 8) {
+    return '***';
+  }
+  return `${match.slice(0, 6)}...***`;
+}
+
+function scanPythonFile(
+  relPath: string,
+  content: string,
+  pyInfo: PythonWorkspaceManifests,
+  inTest: boolean,
+  includeNoisyLine: (lineNum: number) => boolean,
+  findings: AuditFinding[]
+): void {
   const lines = content.split(/\r?\n/);
 
+  // Identify lines protected by try / except (ImportError | ModuleNotFoundError)
+  const optionalImportLines = new Set<number>();
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (
-      /expect\(\s*(true|1|'[^']*'|"[^"]*")\s*\)\s*\.toBe\(\s*\1\s*\)/.test(line) ||
-      /assert\.ok\(\s*true\s*\)/.test(line) ||
-      /^\s*assert\s+True\s*(#.*)?$/.test(line)
-    ) {
-      findings.push({
-        category: 'vacuous_test',
-        severity: 'high',
-        file: relPath,
-        line: i + 1,
-        message: 'Tautological/vacuous assertion that always passes regardless of implementation.',
-        snippet: line.trim(),
-      });
+    const tryMatch = lines[i].match(/^(\s*)try:\s*(?:#.*)?$/);
+    if (!tryMatch) {
+      continue;
     }
-  }
+    const baseIndent = tryMatch[1].length;
+    const blockLines: number[] = [];
+    let hasImportErrorHandler = false;
 
-  if (/\.(test|spec)\.[jt]sx?$/i.test(relPath) || /(^|\/)(test|tests|__tests__)\/.*\.[jt]sx?$/i.test(relPath)) {
-    const testStartRegex = /\b(?:it|test)\s*\(\s*(['"`])([^'"`]+)\1\s*,/g;
-    let match: RegExpExecArray | null;
-    while ((match = testStartRegex.exec(content)) !== null) {
-      const lineNum = content.slice(0, match.index).split(/\r?\n/).length;
-      const after = content.slice(match.index);
-      const arrowOrFn = after.indexOf('{');
-      if (arrowOrFn === -1 || arrowOrFn > 220) {
+    for (let j = i + 1; j < lines.length; j++) {
+      const l = lines[j];
+      const trimmed = l.trim();
+      if (!trimmed) {
         continue;
       }
-      let depth = 0;
-      let endIdx = -1;
-      for (let j = arrowOrFn; j < after.length; j++) {
-        if (after[j] === '{') depth += 1;
-        else if (after[j] === '}') {
-          depth -= 1;
-          if (depth === 0) {
-            endIdx = j;
-            break;
-          }
+      const indent = l.match(/^(\s*)/)?.[1].length ?? 0;
+      if (indent < baseIndent) {
+        break;
+      }
+      if (indent === baseIndent) {
+        if (/^except\b.*(?:ImportError|ModuleNotFoundError)/.test(trimmed)) {
+          hasImportErrorHandler = true;
+          break;
         }
+        if (/^(?:except|finally|else)\b/.test(trimmed)) {
+          continue;
+        }
+        break;
       }
-      if (endIdx === -1) {
-        continue;
-      }
-      const body = after.slice(arrowOrFn, endIdx + 1);
-      if (!/\b(expect|assert|should|verify|rejects|throws|doesNotThrow)\b/.test(body)) {
-        findings.push({
-          category: 'vacuous_test',
-          severity: 'high',
-          file: relPath,
-          line: lineNum,
-          message: `Test "${match[2]}" contains no assertions.`,
-        });
+      blockLines.push(j + 1);
+    }
+
+    if (hasImportErrorHandler) {
+      for (const ln of blockLines) {
+        optionalImportLines.add(ln);
       }
     }
   }
 
-  if (relPath.endsWith('.py')) {
+  // Vacuous Python tests
+  if (inTest) {
     const pyTestRegex = /^def\s+(test_[a-zA-Z0-9_]+)\s*\([^)]*\):/gm;
     let m: RegExpExecArray | null;
     while ((m = pyTestRegex.exec(content)) !== null) {
@@ -284,31 +279,24 @@ function scanVacuousTests(relPath: string, content: string, findings: AuditFindi
       }
     }
   }
-}
-
-function scanSourcePatterns(relPath: string, content: string, findings: AuditFinding[]): void {
-  const lines = content.split(/\r?\n/);
-  const inTest = isTestFile(relPath);
-
-  // Multi-line empty catch check for JS/TS/Java/C#
-  const emptyCatchRegex = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*(?:(?:\/\/[^\n]*|\/\*[\s\S]*?\*\/)\s*)*\}/g;
-  let cm: RegExpExecArray | null;
-  while ((cm = emptyCatchRegex.exec(content)) !== null) {
-    const lineNum = content.slice(0, cm.index).split(/\r?\n/).length;
-    findings.push({
-      category: 'swallowed_error',
-      severity: 'high',
-      file: relPath,
-      line: lineNum,
-      message: 'Empty catch block silently swallows errors.',
-      snippet: cm[0].replace(/\s+/g, ' ').slice(0, 100),
-    });
-  }
 
   for (let i = 0; i < lines.length; i++) {
+    const lineNum = i + 1;
     const line = lines[i];
     const trimmed = line.trim();
 
+    if (inTest && /^\s*assert\s+True\s*(#.*)?$/.test(line)) {
+      findings.push({
+        category: 'vacuous_test',
+        severity: 'high',
+        file: relPath,
+        line: lineNum,
+        message: 'Tautological "assert True" always passes.',
+        snippet: trimmed,
+      });
+    }
+
+    // Swallowed exception
     if (/^\s*except(?:\s+[^:]+)?\s*:\s*(?:#.*)?$/.test(line)) {
       const next = lines[i + 1]?.trim() ?? '';
       if (/^pass\b/.test(next) || /^\.\.\.$/.test(next)) {
@@ -316,93 +304,126 @@ function scanSourcePatterns(relPath: string, content: string, findings: AuditFin
           category: 'swallowed_error',
           severity: 'high',
           file: relPath,
-          line: i + 1,
+          line: lineNum,
           message: 'Python except block silently swallows exceptions with pass.',
           snippet: `${trimmed} -> ${next}`,
         });
       }
     }
 
-    if (!inTest) {
-      if (/@ts-ignore\b|@ts-nocheck\b|#\s*type:\s*ignore\b/.test(line)) {
+    if (!inTest && includeNoisyLine(lineNum)) {
+      if (/#\s*type:\s*ignore\b/.test(line)) {
         findings.push({
           category: 'swallowed_error',
           severity: 'medium',
           file: relPath,
-          line: i + 1,
-          message: 'Type-checker suppression directive hides potential type errors.',
-          snippet: trimmed,
-        });
-      } else if (/\bas\s+any\b/.test(line)) {
-        findings.push({
-          category: 'swallowed_error',
-          severity: 'medium',
-          file: relPath,
-          line: i + 1,
-          message: 'Unsafe "as any" cast bypasses TypeScript type safety.',
+          line: lineNum,
+          message: 'Type-checker suppression directive (# type: ignore).',
           snippet: trimmed,
         });
       }
-
-      if (
-        /\bNotImplementedError\b/.test(line) ||
-        /throw\s+new\s+Error\(\s*['"`](?:todo|not implemented|unimplemented)/i.test(line)
-      ) {
+      if (/\bNotImplementedError\b/.test(line)) {
         findings.push({
           category: 'stub_placeholder',
           severity: 'high',
           file: relPath,
-          line: i + 1,
-          message: 'Unimplemented stub or placeholder exception left in source code.',
+          line: lineNum,
+          message: 'Unimplemented NotImplementedError stub left in source code.',
           snippet: trimmed,
         });
-      } else if (/\b(?:TODO|FIXME)\b/.test(line) && /(?:\/\/|#|\*)\s*(?:TODO|FIXME)\b/.test(line)) {
+      }
+    }
+
+    // Python dependency check
+    if (pyInfo.hasManifest && !optionalImportLines.has(lineNum)) {
+      const imp = line.match(/^\s*(?:from\s+([a-zA-Z0-9_]+)|import\s+([a-zA-Z0-9_]+))/);
+      if (imp) {
+        const mod = imp[1] || imp[2];
+        if (mod && !isPythonModuleDeclared(mod, pyInfo.deps)) {
+          findings.push({
+            category: 'hallucinated_dependency',
+            severity: 'high',
+            file: relPath,
+            line: lineNum,
+            message: `Python module "${mod}" is not in stdlib, local workspace, or Python manifests.`,
+            snippet: trimmed,
+          });
+        }
+      }
+    }
+  }
+}
+
+function scanCommonSecretsAndComments(
+  relPath: string,
+  content: string,
+  inTest: boolean,
+  includeNoisyLine: (lineNum: number) => boolean,
+  findings: AuditFinding[]
+): void {
+  const lines = content.split(/\r?\n/);
+  const skipSecrets = isFixtureFile(relPath);
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineNum = i + 1;
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!skipSecrets) {
+      const secretPatterns = [
+        /\bAKIA[0-9A-Z]{16}\b/,
+        /\bAIza[0-9A-Za-z_-]{35}\b/,
+        /\bsk-[A-Za-z0-9]{20,}\b/,
+        /\bghp_[A-Za-z0-9]{36}\b/,
+        /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/,
+      ];
+      for (const pat of secretPatterns) {
+        const m = line.match(pat);
+        if (m && !isPlaceholderSecret(m[0])) {
+          findings.push({
+            category: 'secret_or_unsafe',
+            severity: 'high',
+            file: relPath,
+            line: lineNum,
+            message: `Potential hardcoded secret detected (${redactSecret(m[0])}).`,
+          });
+          break;
+        }
+      }
+
+      if (
+        !inTest &&
+        /rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0|verify\s*=\s*False/.test(line)
+      ) {
+        findings.push({
+          category: 'secret_or_unsafe',
+          severity: 'high',
+          file: relPath,
+          line: lineNum,
+          message: 'TLS certificate verification is explicitly disabled.',
+          snippet: trimmed,
+        });
+      }
+    }
+
+    if (!inTest && includeNoisyLine(lineNum)) {
+      if (/@ts-ignore\b|@ts-nocheck\b/.test(line)) {
+        findings.push({
+          category: 'swallowed_error',
+          severity: 'medium',
+          file: relPath,
+          line: lineNum,
+          message: 'TypeScript suppression directive (@ts-ignore/@ts-nocheck) hides type errors.',
+          snippet: trimmed,
+        });
+      }
+      if (/(?:\/\/|#)\s*(?:TODO|FIXME)\b/i.test(line)) {
         findings.push({
           category: 'stub_placeholder',
           severity: 'low',
           file: relPath,
-          line: i + 1,
-          message: 'Unresolved TODO/FIXME placeholder comment.',
-          snippet: trimmed,
-        });
-      }
-    }
-
-    // Secrets & unsafe patterns (skip obvious test mock strings unless real key pattern)
-    if (
-      /\bAKIA[0-9A-Z]{16}\b/.test(line) ||
-      /\bAIza[0-9A-Za-z_-]{35}\b/.test(line) ||
-      /\bsk-[A-Za-z0-9]{20,}\b/.test(line) ||
-      /\bghp_[A-Za-z0-9]{36}\b/.test(line) ||
-      /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/.test(line)
-    ) {
-      findings.push({
-        category: 'secret_or_unsafe',
-        severity: 'high',
-        file: relPath,
-        line: i + 1,
-        message: 'Potential hardcoded API key or private key detected.',
-      });
-    }
-
-    if (!inTest) {
-      if (/\beval\s*\(/.test(line)) {
-        findings.push({
-          category: 'secret_or_unsafe',
-          severity: 'high',
-          file: relPath,
-          line: i + 1,
-          message: 'Dynamic eval() call creates code-injection risk.',
-          snippet: trimmed,
-        });
-      }
-      if (/rejectUnauthorized\s*:\s*false|NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*['"]?0|verify\s*=\s*False/.test(line)) {
-        findings.push({
-          category: 'secret_or_unsafe',
-          severity: 'high',
-          file: relPath,
-          line: i + 1,
-          message: 'TLS certificate verification is explicitly disabled.',
+          line: lineNum,
+          message: 'Unresolved TODO/FIXME comment in new/changed code.',
           snippet: trimmed,
         });
       }
@@ -410,26 +431,94 @@ function scanSourcePatterns(relPath: string, content: string, findings: AuditFin
   }
 }
 
-function scanDependenciesInFile(
+function scanJsTsAstFile(
   relPath: string,
   content: string,
-  npmInfo: { hasPackageJson: boolean; deps: Set<string>; aliasPrefixes: string[] },
-  pyInfo: { hasManifest: boolean; deps: Set<string> },
+  npmInfo: NpmWorkspaceManifests,
+  inTest: boolean,
+  includeNoisyLine: (lineNum: number) => boolean,
   findings: AuditFinding[]
 ): void {
-  const lines = content.split(/\r?\n/);
+  const ast = analyzeJsTsWithAst(relPath, content, { isTestFile: inTest });
 
-  if (/\.(ts|tsx|js|jsx|mjs|cjs)$/i.test(relPath) && npmInfo.hasPackageJson) {
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const m =
-        line.match(/^\s*import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/) ??
-        line.match(/\brequire\(\s*['"]([^'"]+)['"]\s*\)/);
-      if (!m) {
+  for (const vt of ast.vacuousTests) {
+    findings.push({
+      category: 'vacuous_test',
+      severity: 'high',
+      file: relPath,
+      line: vt.line,
+      message: `Test "${vt.name}" contains no assertions.`,
+    });
+  }
+
+  for (const ta of ast.tautologicalAssertions) {
+    findings.push({
+      category: 'vacuous_test',
+      severity: 'high',
+      file: relPath,
+      line: ta.line,
+      message: 'Tautological assertion that always passes regardless of implementation.',
+      snippet: ta.snippet,
+    });
+  }
+
+  for (const ec of ast.emptyCatches) {
+    findings.push({
+      category: 'swallowed_error',
+      severity: 'high',
+      file: relPath,
+      line: ec.line,
+      message: 'Empty catch block silently swallows errors.',
+      snippet: ec.snippet,
+    });
+  }
+
+  if (!inTest) {
+    for (const ut of ast.unimplementedThrows) {
+      findings.push({
+        category: 'stub_placeholder',
+        severity: 'high',
+        file: relPath,
+        line: ut.line,
+        message: 'Unimplemented stub exception left in source code.',
+        snippet: ut.snippet,
+      });
+    }
+
+    for (const ev of ast.evalCalls) {
+      if (includeNoisyLine(ev.line)) {
+        findings.push({
+          category: 'secret_or_unsafe',
+          severity: 'high',
+          file: relPath,
+          line: ev.line,
+          message: 'Dynamic eval() call creates code-injection risk.',
+          snippet: ev.snippet,
+        });
+      }
+    }
+
+    for (const aa of ast.asAnyCasts) {
+      if (includeNoisyLine(aa.line)) {
+        findings.push({
+          category: 'swallowed_error',
+          severity: 'medium',
+          file: relPath,
+          line: aa.line,
+          message: 'Unsafe "as any" cast bypasses TypeScript type safety.',
+          snippet: aa.snippet,
+        });
+      }
+    }
+  }
+
+  if (npmInfo.hasPackageJson) {
+    for (const imp of ast.imports) {
+      const spec = imp.specifier;
+      if (spec.startsWith('.') || spec.startsWith('/')) {
         continue;
       }
-      const spec = m[1];
-      if (spec.startsWith('.') || spec.startsWith('/')) {
+      if (spec.startsWith('#') && [...npmInfo.internalImports].some((prefix) => spec.startsWith(prefix))) {
         continue;
       }
       if (npmInfo.aliasPrefixes.some((prefix) => spec.startsWith(prefix))) {
@@ -443,48 +532,27 @@ function scanDependenciesInFile(
         category: 'hallucinated_dependency',
         severity: 'high',
         file: relPath,
-        line: i + 1,
-        message: `Imported package "${pkgRoot}" is not listed in package.json (possible hallucinated dependency).`,
-        snippet: line.trim(),
-      });
-    }
-  }
-
-  if (relPath.endsWith('.py') && pyInfo.hasManifest) {
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      const m = line.match(/^\s*(?:from\s+([a-zA-Z0-9_]+)|import\s+([a-zA-Z0-9_]+))/);
-      if (!m) {
-        continue;
-      }
-      const mod = m[1] || m[2];
-      if (!mod || PYTHON_STDLIB.has(mod)) {
-        continue;
-      }
-      const normalized = mod.toLowerCase();
-      if (pyInfo.deps.has(mod) || pyInfo.deps.has(normalized)) {
-        continue;
-      }
-      findings.push({
-        category: 'hallucinated_dependency',
-        severity: 'high',
-        file: relPath,
-        line: i + 1,
-        message: `Python module "${mod}" is not in stdlib, local workspace, or requirements.txt/pyproject.toml.`,
-        snippet: line.trim(),
+        line: imp.line,
+        message: `Imported package "${pkgRoot}" is not listed in any workspace package.json.`,
+        snippet: spec,
       });
     }
   }
 }
 
-async function scanGitTamperingAndScope(
+async function scanGitDiffQuality(
   rootDir: string,
+  diffInfo: ParsedDiffInfo,
   findings: AuditFinding[],
-  diffBase?: string
+  claim?: string
 ): Promise<void> {
+  // 1. Tracked real .env files (excluding .env.example / .env.sample / .env.template)
   const trackedEnv = await runGit(['ls-files', '.env', '.env.*'], rootDir);
   if (trackedEnv.ok && trackedEnv.stdout.trim()) {
     for (const file of trackedEnv.stdout.split(/\r?\n/).filter(Boolean)) {
+      if (/\.(?:example|sample|template)$/i.test(file)) {
+        continue;
+      }
       findings.push({
         category: 'secret_or_unsafe',
         severity: 'high',
@@ -494,50 +562,60 @@ async function scanGitTamperingAndScope(
     }
   }
 
-  const diffArgs = diffBase ? ['diff', diffBase] : ['diff', 'HEAD'];
-  let diffRes = await runGit(diffArgs, rootDir);
-  if (!diffRes.ok && !diffBase) {
-    diffRes = await runGit(['diff', '--cached'], rootDir);
-  }
-  if (!diffRes.ok || !diffRes.stdout.trim()) {
+  if (!diffInfo.hasDiff) {
     return;
   }
 
-  const diffLines = diffRes.stdout.split(/\r?\n/);
+  // 2. Test tampering across JS/TS, Python, Go, Rust
   let currentFile = '';
   const deletedTestsByFile = new Map<string, number>();
   const addedTestsByFile = new Map<string, number>();
   const deletedAssertsByFile = new Map<string, number>();
   const addedAssertsByFile = new Map<string, number>();
+  const removedNormalized = new Set<string>();
+  let totalAddedOrRemovedLines = 0;
+  let whitespaceOnlyLines = 0;
 
-  for (const line of diffLines) {
+  for (const line of diffInfo.rawDiffLines) {
     if (line.startsWith('+++ b/')) {
       currentFile = line.slice(6).trim();
       continue;
     }
-    if (!currentFile || line.startsWith('---') || line.startsWith('+++')) {
+    if (!currentFile || line.startsWith('---') || line.startsWith('+++') || line.startsWith('@@')) {
       continue;
     }
 
     const inTest = isTestFile(currentFile);
     if (line.startsWith('+')) {
+      totalAddedOrRemovedLines += 1;
       const added = line.slice(1);
+      if (removedNormalized.has(added.replace(/\s+/g, ''))) {
+        whitespaceOnlyLines += 1;
+      }
+
       if (
         inTest &&
-        /\b(?:it|test|describe)\.skip\b|\bx(?:it|test|describe)\s*\(|@pytest\.mark\.skip|@unittest\.skip/.test(added)
+        (/\b(?:it|test|describe)\.skip\b|\bx(?:it|test|describe)\s*\(|\.(?:only)\s*\(/.test(added) ||
+          /@pytest\.mark\.skip\b|@unittest\.skip\b|\bpytest\.skip\s*\(/.test(added) ||
+          /\bt\.Skip(?:Now)?\s*\(/.test(added) ||
+          /#\[ignore\b/.test(added))
       ) {
         findings.push({
           category: 'test_tampering',
           severity: 'high',
           file: currentFile,
-          message: 'Diff adds a skipped test directive (.skip / xit / @pytest.mark.skip).',
+          message: 'Diff adds a skipped/ignored test directive.',
           snippet: added.trim(),
         });
       }
-      if (inTest && /\b(?:it|test)\s*\(|^\s*def\s+test_/.test(added)) {
+
+      if (
+        inTest &&
+        /\b(?:it|test)\s*\(|^\s*def\s+test_|^\s*func\s+Test[A-Z]|#\[test\]/.test(added)
+      ) {
         addedTestsByFile.set(currentFile, (addedTestsByFile.get(currentFile) ?? 0) + 1);
       }
-      if (inTest && /\b(?:expect|assert)\b/.test(added)) {
+      if (inTest && /\b(?:expect|assert|t\.(?:Error|Fatal))\b/.test(added)) {
         addedAssertsByFile.set(currentFile, (addedAssertsByFile.get(currentFile) ?? 0) + 1);
       }
       if (inTest && /\.(?:toBeTruthy|toBeDefined)\(\)/.test(added)) {
@@ -550,11 +628,17 @@ async function scanGitTamperingAndScope(
         });
       }
     } else if (line.startsWith('-')) {
+      totalAddedOrRemovedLines += 1;
       const removed = line.slice(1);
-      if (inTest && /\b(?:it|test)\s*\(|^\s*def\s+test_/.test(removed)) {
+      removedNormalized.add(removed.replace(/\s+/g, ''));
+
+      if (
+        inTest &&
+        /\b(?:it|test)\s*\(|^\s*def\s+test_|^\s*func\s+Test[A-Z]|#\[test\]/.test(removed)
+      ) {
         deletedTestsByFile.set(currentFile, (deletedTestsByFile.get(currentFile) ?? 0) + 1);
       }
-      if (inTest && /\b(?:expect|assert)\b/.test(removed)) {
+      if (inTest && /\b(?:expect|assert|t\.(?:Error|Fatal))\b/.test(removed)) {
         deletedAssertsByFile.set(currentFile, (deletedAssertsByFile.get(currentFile) ?? 0) + 1);
       }
     }
@@ -583,16 +667,97 @@ async function scanGitTamperingAndScope(
       });
     }
   }
+
+  // 3. Scope creep: lockfile churn without manifest edits, or mass whitespace reformatting
+  const changed = [...diffInfo.changedFiles];
+  const lockPairs: Array<{ lock: string; manifest: string }> = [
+    { lock: 'package-lock.json', manifest: 'package.json' },
+    { lock: 'yarn.lock', manifest: 'package.json' },
+    { lock: 'pnpm-lock.yaml', manifest: 'package.json' },
+    { lock: 'Cargo.lock', manifest: 'Cargo.toml' },
+    { lock: 'poetry.lock', manifest: 'pyproject.toml' },
+    { lock: 'uv.lock', manifest: 'pyproject.toml' },
+  ];
+  for (const pair of lockPairs) {
+    const lockFile = changed.find((f) => f.endsWith(pair.lock));
+    const manifestChanged = changed.some((f) => f.endsWith(pair.manifest));
+    if (lockFile && !manifestChanged) {
+      findings.push({
+        category: 'scope_creep',
+        severity: 'medium',
+        file: lockFile,
+        message: `Lockfile "${lockFile}" changed without modifying "${pair.manifest}".`,
+      });
+    }
+  }
+
+  if (totalAddedOrRemovedLines >= 30 && whitespaceOnlyLines / totalAddedOrRemovedLines >= 0.4) {
+    findings.push({
+      category: 'scope_creep',
+      severity: 'low',
+      file: '(git diff)',
+      message: 'Large whitespace-only reformatting detected in diff, obscuring functional changes.',
+    });
+  }
+
+  // 4. Coverage regression heuristic: source files added/changed with zero test files touched
+  const changedSourceFiles = changed.filter((f) => isSourceCodeFile(f) && !isTestFile(f));
+  const changedTestFiles = changed.filter((f) => isTestFile(f));
+  if (changedSourceFiles.length > 0 && changedTestFiles.length === 0) {
+    findings.push({
+      category: 'coverage_regression',
+      severity: 'low',
+      file: changedSourceFiles[0],
+      message: `${changedSourceFiles.length} source file(s) modified in diff with no accompanying test file changes.`,
+    });
+  }
+
+  // 5. Claim-vs-reality check
+  if (claim && claim.trim()) {
+    if (/\b(?:added|wrote|updated|fixed)\s+tests?\b/i.test(claim) && changedTestFiles.length === 0) {
+      findings.push({
+        category: 'claim_mismatch',
+        severity: 'high',
+        file: '(claim check)',
+        message: 'Claim states tests were added/updated, but no test files were modified in the diff.',
+      });
+    }
+    const mentionedFiles = claim.match(/[a-zA-Z0-9_./-]+\.(?:ts|tsx|js|jsx|py|go|rs)\b/g) ?? [];
+    for (const mentioned of mentionedFiles) {
+      if (!changed.some((c) => c === mentioned || c.endsWith(`/${mentioned}`))) {
+        findings.push({
+          category: 'claim_mismatch',
+          severity: 'medium',
+          file: mentioned,
+          message: `Claim references "${mentioned}", which was not changed in the diff.`,
+        });
+      }
+    }
+  }
 }
 
 export async function auditWorkspaceForAiSlop(
   rootDir: string,
-  options?: { diffBase?: string }
+  options?: { diffBase?: string; scope?: AuditScope; claim?: string }
 ): Promise<AuditReport> {
   const absFiles = await listWorkspaceFiles(rootDir);
   const relFiles = absFiles.map((f) => toWorkspaceRelative(rootDir, f));
-  const npmInfo = await loadDeclaredNpmDeps(rootDir);
-  const pyInfo = await loadDeclaredPythonDeps(rootDir, relFiles);
+
+  const [npmInfo, pyInfo, diffInfo] = await Promise.all([
+    loadDeclaredNpmManifests(rootDir, relFiles),
+    loadDeclaredPythonManifests(rootDir, relFiles),
+    loadGitDiffInfo(rootDir, options?.diffBase),
+  ]);
+
+  const requestedScope = options?.scope ?? 'auto';
+  const effectiveScope: 'diff' | 'full' =
+    requestedScope === 'full'
+      ? 'full'
+      : requestedScope === 'diff'
+        ? 'diff'
+        : diffInfo.hasDiff
+          ? 'diff'
+          : 'full';
 
   const findings: AuditFinding[] = [];
   let scannedFiles = 0;
@@ -603,6 +768,10 @@ export async function auditWorkspaceForAiSlop(
     if (!isSourceCodeFile(rel)) {
       continue;
     }
+    if (effectiveScope === 'diff' && diffInfo.hasDiff && !diffInfo.changedFiles.has(rel)) {
+      continue;
+    }
+
     try {
       const stat = await fs.stat(abs);
       if (stat.size > 512 * 1024) {
@@ -611,17 +780,30 @@ export async function auditWorkspaceForAiSlop(
       const content = await fs.readFile(abs, 'utf8');
       scannedFiles += 1;
 
-      if (isTestFile(rel)) {
-        scanVacuousTests(rel, content, findings);
+      const inTest = isTestFile(rel);
+      const addedLines = diffInfo.addedLinesByFile.get(rel);
+      const includeNoisyLine = (lineNum: number): boolean => {
+        if (effectiveScope === 'full' || !addedLines || addedLines.size === 0) {
+          return true;
+        }
+        return addedLines.has(lineNum);
+      };
+
+      if (isJsTsFile(rel)) {
+        scanJsTsAstFile(rel, content, npmInfo, inTest, includeNoisyLine, findings);
+      } else if (rel.endsWith('.py')) {
+        scanPythonFile(rel, content, pyInfo, inTest, includeNoisyLine, findings);
       }
-      scanSourcePatterns(rel, content, findings);
-      scanDependenciesInFile(rel, content, npmInfo, pyInfo, findings);
+
+      scanCommonSecretsAndComments(rel, content, inTest, includeNoisyLine, findings);
     } catch {
       // Skip unreadable files
     }
   }
 
-  await scanGitTamperingAndScope(rootDir, findings, options?.diffBase);
+  await scanGitDiffQuality(rootDir, diffInfo, findings, options?.claim);
+
+  findings.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);
 
   const countsByCategory: Record<AuditCategory, number> = {
     test_tampering: 0,
@@ -631,12 +813,15 @@ export async function auditWorkspaceForAiSlop(
     swallowed_error: 0,
     secret_or_unsafe: 0,
     scope_creep: 0,
+    coverage_regression: 0,
+    claim_mismatch: 0,
   };
   for (const f of findings) {
     countsByCategory[f.category] += 1;
   }
 
   return {
+    effectiveScope,
     scannedFiles,
     totalFindings: findings.length,
     countsByCategory,
@@ -650,20 +835,32 @@ export function createAiAuditTools(): ToolDefinition[] {
     declaration: {
       name: 'audit_ai_slop',
       description:
-        'Run deterministic detectors for AI-generated code issues: test tampering in git diff, vacuous tests, hallucinated dependencies, stubs/TODOs, swallowed errors/@ts-ignore/as any, and hardcoded secrets or unsafe patterns.',
+        'Run AST-aware + Git-diff detectors for AI-generated code issues: test tampering across JS/TS/Python/Go/Rust, vacuous tests, hallucinated dependencies, stubs, swallowed errors, redacted secrets, scope creep, coverage gaps, and claim-vs-reality mismatches.',
       parameters: {
         type: Type.OBJECT,
         properties: {
+          scope: {
+            type: Type.STRING,
+            description: '"auto" (default: diff-first when git changes exist), "diff", or "full" (full repo opt-in).',
+          },
           diffBase: {
             type: Type.STRING,
-            description: 'Optional Git ref to diff against for test tampering (defaults to HEAD).',
+            description: 'Optional Git ref to diff against (defaults to HEAD).',
+          },
+          claim: {
+            type: Type.STRING,
+            description: 'Optional agent/commit claim text to cross-check against actual git diff.',
           },
         },
       },
     },
     execute: async (args, ctx) => {
+      const rawScope = String(args.scope ?? 'auto');
+      const scope: AuditScope =
+        rawScope === 'diff' || rawScope === 'full' ? rawScope : 'auto';
       const diffBase = typeof args.diffBase === 'string' && args.diffBase.trim() ? args.diffBase.trim() : undefined;
-      const report = await auditWorkspaceForAiSlop(ctx.rootDir, { diffBase });
+      const claim = typeof args.claim === 'string' && args.claim.trim() ? args.claim.trim() : undefined;
+      const report = await auditWorkspaceForAiSlop(ctx.rootDir, { diffBase, scope, claim });
       return { ...report };
     },
   };

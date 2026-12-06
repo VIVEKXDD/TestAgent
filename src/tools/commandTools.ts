@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Type } from '@google/genai';
+import { detectPromptInjectionSignals } from './promptGuard.js';
 import type { ToolContext, ToolDefinition } from './types.js';
 
 export interface CommandResult {
@@ -330,14 +331,15 @@ export function createCommandTools(): ToolDefinition[] {
       const timeoutMs = Math.min(Math.max(Number(args.timeoutSeconds ?? 90), 5), 300) * 1000;
       const result = await runShellCommand(command, ctx.rootDir, timeoutMs, ctx.signal);
       const passed = result.exitCode === 0 && !result.timedOut;
-      const failureHighlights = passed
-        ? []
-        : extractFailureHighlights(`${result.stdout}\n${result.stderr}`);
+      const combined = `${result.stdout}\n${result.stderr}`;
+      const failureHighlights = passed ? [] : extractFailureHighlights(combined);
+      const injectionWarnings = detectPromptInjectionSignals(combined);
 
       return {
         passed,
         ...result,
         failureHighlights,
+        ...(injectionWarnings.length > 0 ? { promptInjectionWarnings: injectionWarnings } : {}),
       };
     },
   };
