@@ -2,6 +2,8 @@ import * as crypto from 'node:crypto';
 import * as vscode from 'vscode';
 import { CodingOrchestrator } from '../agents/orchestrator.js';
 import { resolveProvider, type ProviderMode } from '../llm/providerFactory.js';
+import { auditWorkspaceForAiSlop } from '../tools/aiAuditTools.js';
+import { detectTestCommand } from '../tools/commandTools.js';
 import type { ApprovalRequest } from '../tools/types.js';
 import { getWebviewHtml } from './webviewHtml.js';
 
@@ -67,6 +69,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         }
         case 'sendPrompt':
           await this.handleUserPrompt(String(msg.text ?? ''));
+          break;
+        case 'runLocalScan':
+          await this.handleDeterministicLocalScan();
           break;
       }
     });
@@ -162,6 +167,60 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     return new Promise<boolean>((resolve) => {
       this.pendingApprovals.set(req.id, resolve);
     });
+  }
+
+  private async handleDeterministicLocalScan(): Promise<void> {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder) {
+      await this.view?.webview.postMessage({
+        type: 'error',
+        message: 'Open a project folder in VS Code first so TestAgent has a workspace.',
+      });
+      return;
+    }
+
+    await this.view?.webview.postMessage({ type: 'status', message: 'Running instant local audit (no AI)...' });
+    try {
+      const [runner, audit] = await Promise.all([
+        detectTestCommand(folder.uri.fsPath),
+        auditWorkspaceForAiSlop(folder.uri.fsPath),
+      ]);
+
+      const lines: string[] = [
+        '### Instant Local Audit Report (Zero-AI Deterministic Scan)',
+        '',
+        `- **Detected Test Runner:** ${runner.detected ? `\`${runner.command}\` (${runner.framework})` : 'None detected'}`,
+      ];
+      if (runner.diagnosticScripts && runner.diagnosticScripts.length > 0) {
+        lines.push(`- **Diagnostic Scripts:** ${runner.diagnosticScripts.map((s) => `\`${s}\``).join(', ')}`);
+      }
+      lines.push(`- **Source Files Scanned:** ${audit.scannedFiles}`);
+      lines.push(`- **Total Issues Flagged:** ${audit.totalFindings}`);
+      lines.push('');
+
+      if (audit.findings.length === 0) {
+        lines.push('No test tampering, vacuous tests, hallucinated imports, stubs, swallowed errors, or unsafe patterns were detected.');
+      } else {
+        lines.push('#### Issues Found');
+        for (const f of audit.findings.slice(0, 40)) {
+          const loc = f.line ? `${f.file}:${f.line}` : f.file;
+          lines.push(`- **[${f.severity.toUpperCase()} / ${f.category}]** \`${loc}\`: ${f.message}`);
+        }
+        if (audit.findings.length > 40) {
+          lines.push(`- ...and ${audit.findings.length - 40} more findings.`);
+        }
+      }
+
+      await this.view?.webview.postMessage({
+        type: 'assistant_message',
+        text: lines.join('\n'),
+      });
+    } catch (err: unknown) {
+      await this.view?.webview.postMessage({
+        type: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   private async handleUserPrompt(prompt: string): Promise<void> {

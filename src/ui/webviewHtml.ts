@@ -282,6 +282,8 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
 
   <div class="btn-row">
     <button id="quickTestsBtn">Run &amp; Report Tests</button>
+    <button id="quickSlopBtn">AI Slop Audit</button>
+    <button id="quickLocalScanBtn" title="Deterministic check with zero AI calls">Instant Scan (No AI)</button>
     <button id="quickGitBtn">Git &amp; Diff Check</button>
     <button id="quickParallelBtn">Parallel Issue Audit</button>
   </div>
@@ -378,13 +380,21 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     });
 
     document.getElementById('quickTestsBtn').addEventListener('click', () => {
-      sendPrompt('Detect the test runner, run the test suite, inspect any failures, and report all issues found in the codebase without modifying any files.');
+      sendPrompt('Run audit_ai_slop, detect the test runner, run the test suite and diagnostic scripts (like typecheck/lint), and report all issues found in the codebase without modifying any files.');
+    });
+    document.getElementById('quickSlopBtn').addEventListener('click', () => {
+      sendPrompt('Run audit_ai_slop and inspect the flagged files/diffs to report test tampering, vacuous tests, hallucinated dependencies, stubs, swallowed errors, and security risks without modifying any files.');
+    });
+    document.getElementById('quickLocalScanBtn').addEventListener('click', () => {
+      appendMessage('user', 'Run Instant Scan (No AI)');
+      setBusy(true);
+      vscode.postMessage({ type: 'runLocalScan' });
     });
     document.getElementById('quickGitBtn').addEventListener('click', () => {
-      sendPrompt('Inspect git status and diff, summarize the current changes, and report any issues you spot without modifying files.');
+      sendPrompt('Inspect git status and diff, check for test tampering or scope creep, and report any issues you spot without modifying files.');
     });
     document.getElementById('quickParallelBtn').addEventListener('click', () => {
-      sendPrompt('Spawn parallel read-only subagents to scan this codebase for bugs, failing edge cases, and missing tests, and report all issues found without modifying files.');
+      sendPrompt('Spawn parallel read-only subagents and use audit_ai_slop to scan this codebase for bugs, failing edge cases, vacuous tests, and missing tests without modifying files.');
     });
 
     document.getElementById('approveBtn').addEventListener('click', () => {
@@ -425,6 +435,9 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       }
       if (toolName === 'spawn_subagents') {
         return 'Running parallel subagents...';
+      }
+      if (toolName === 'audit_ai_slop') {
+        return 'Auditing for AI code issues...';
       }
       return 'Working...';
     }

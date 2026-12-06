@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { createAiAuditTools } from '../tools/aiAuditTools.js';
 import { createCommandTools } from '../tools/commandTools.js';
 import { createGitWorktree, createGitTools, removeGitWorktree, runGit } from '../tools/gitTools.js';
 import type { AgentEvent, ApprovalRequest, ModelClient, SubagentStatus, ToolDefinition } from '../tools/types.js';
@@ -59,7 +60,7 @@ export async function runWithConcurrency<T, R>(
 }
 
 function selectToolsForMode(mode: SubagentMode): ToolDefinition[] {
-  const allTools = [...createWorkspaceTools(), ...createCommandTools(), ...createGitTools()];
+  const allTools = [...createWorkspaceTools(), ...createCommandTools(), ...createGitTools(), ...createAiAuditTools()];
   if (mode === 'read_only') {
     return allTools.filter((t) => t.risk === 'read');
   }

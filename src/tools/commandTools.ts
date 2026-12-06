@@ -94,48 +94,131 @@ export async function runShellCommand(
   });
 }
 
+export interface DetectedRunner {
+  directory: string;
+  framework: string;
+  command: string;
+}
+
+async function detectRunnerInDir(
+  dir: string,
+  relDir: string
+): Promise<{ runner: DetectedRunner | null; diagnosticScripts: string[] }> {
+  let entryNames: string[] = [];
+  try {
+    entryNames = await fs.readdir(dir);
+  } catch {
+    return { runner: null, diagnosticScripts: [] };
+  }
+  const entrySet = new Set(entryNames);
+  const diagnosticScripts: string[] = [];
+
+  if (entrySet.has('package.json')) {
+    try {
+      const raw = await fs.readFile(path.join(dir, 'package.json'), 'utf8');
+      const pkg = JSON.parse(raw) as { scripts?: Record<string, string>; devDependencies?: Record<string, string> };
+      for (const scriptName of ['typecheck', 'lint', 'build']) {
+        if (pkg.scripts?.[scriptName]) {
+          diagnosticScripts.push(`npm run ${scriptName}`);
+        }
+      }
+      const testScript = pkg.scripts?.test;
+      if (testScript && !testScript.includes('no test specified')) {
+        return { runner: { directory: relDir, framework: 'npm-script', command: 'npm test' }, diagnosticScripts };
+      }
+      if (pkg.devDependencies?.vitest) {
+        return { runner: { directory: relDir, framework: 'vitest', command: 'npx vitest run' }, diagnosticScripts };
+      }
+      if (pkg.devDependencies?.jest) {
+        return { runner: { directory: relDir, framework: 'jest', command: 'npx jest' }, diagnosticScripts };
+      }
+    } catch {
+      // Ignore malformed package.json
+    }
+  }
+
+  if (entrySet.has('pytest.ini') || entrySet.has('pyproject.toml')) {
+    return { runner: { directory: relDir, framework: 'pytest', command: 'pytest' }, diagnosticScripts };
+  }
+  if (entrySet.has('Cargo.toml')) {
+    return { runner: { directory: relDir, framework: 'cargo', command: 'cargo test' }, diagnosticScripts };
+  }
+  if (entrySet.has('go.mod')) {
+    return { runner: { directory: relDir, framework: 'go', command: 'go test ./...' }, diagnosticScripts };
+  }
+  if (entrySet.has('pom.xml')) {
+    return { runner: { directory: relDir, framework: 'maven', command: 'mvn test' }, diagnosticScripts };
+  }
+  if (entrySet.has('build.gradle') || entrySet.has('build.gradle.kts')) {
+    const cmd = entrySet.has('gradlew') || entrySet.has('gradlew.bat') ? './gradlew test' : 'gradle test';
+    return { runner: { directory: relDir, framework: 'gradle', command: cmd }, diagnosticScripts };
+  }
+  if (entryNames.some((n) => /\.(csproj|sln)$/i.test(n))) {
+    return { runner: { directory: relDir, framework: 'dotnet', command: 'dotnet test' }, diagnosticScripts };
+  }
+  if (entrySet.has('Gemfile')) {
+    if (entrySet.has('spec')) {
+      return { runner: { directory: relDir, framework: 'rspec', command: 'bundle exec rspec' }, diagnosticScripts };
+    }
+    if (entrySet.has('Rakefile')) {
+      return { runner: { directory: relDir, framework: 'rake', command: 'bundle exec rake test' }, diagnosticScripts };
+    }
+  }
+  if (entrySet.has('phpunit.xml') || entrySet.has('phpunit.xml.dist') || entrySet.has('composer.json')) {
+    if (entrySet.has('phpunit.xml') || entrySet.has('phpunit.xml.dist')) {
+      return { runner: { directory: relDir, framework: 'phpunit', command: 'vendor/bin/phpunit' }, diagnosticScripts };
+    }
+  }
+
+  return { runner: null, diagnosticScripts };
+}
+
 export async function detectTestCommand(rootDir: string): Promise<{
   detected: boolean;
   framework: string;
   command: string | null;
+  diagnosticScripts?: string[];
+  runners?: DetectedRunner[];
   topLevelFiles?: string[];
 }> {
-  const exists = async (file: string) => {
-    try {
-      await fs.access(path.join(rootDir, file));
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const rootCheck = await detectRunnerInDir(rootDir, '.');
+  const monorepoRunners: DetectedRunner[] = [];
 
-  if (await exists('package.json')) {
+  for (const container of ['apps', 'packages', 'services']) {
+    const containerDir = path.join(rootDir, container);
     try {
-      const raw = await fs.readFile(path.join(rootDir, 'package.json'), 'utf8');
-      const pkg = JSON.parse(raw) as { scripts?: Record<string, string>; devDependencies?: Record<string, string> };
-      const testScript = pkg.scripts?.test;
-      if (testScript && !testScript.includes('no test specified')) {
-        return { detected: true, framework: 'npm-script', command: 'npm test' };
-      }
-      if (pkg.devDependencies?.vitest) {
-        return { detected: true, framework: 'vitest', command: 'npx vitest run' };
-      }
-      if (pkg.devDependencies?.jest) {
-        return { detected: true, framework: 'jest', command: 'npx jest' };
+      const subEntries = await fs.readdir(containerDir, { withFileTypes: true });
+      for (const sub of subEntries) {
+        if (!sub.isDirectory() || sub.name.startsWith('.')) {
+          continue;
+        }
+        const subCheck = await detectRunnerInDir(path.join(containerDir, sub.name), `${container}/${sub.name}`);
+        if (subCheck.runner) {
+          monorepoRunners.push(subCheck.runner);
+        }
       }
     } catch {
-      // Ignore malformed package.json and continue probing
+      // Container directory doesn't exist
     }
   }
 
-  if ((await exists('pytest.ini')) || (await exists('pyproject.toml'))) {
-    return { detected: true, framework: 'pytest', command: 'pytest' };
+  if (rootCheck.runner) {
+    return {
+      detected: true,
+      framework: rootCheck.runner.framework,
+      command: rootCheck.runner.command,
+      ...(rootCheck.diagnosticScripts.length > 0 ? { diagnosticScripts: rootCheck.diagnosticScripts } : {}),
+      ...(monorepoRunners.length > 0 ? { runners: [rootCheck.runner, ...monorepoRunners] } : {}),
+    };
   }
-  if (await exists('Cargo.toml')) {
-    return { detected: true, framework: 'cargo', command: 'cargo test' };
-  }
-  if (await exists('go.mod')) {
-    return { detected: true, framework: 'go', command: 'go test ./...' };
+
+  if (monorepoRunners.length > 0) {
+    return {
+      detected: true,
+      framework: 'monorepo',
+      command: monorepoRunners[0].command,
+      runners: monorepoRunners,
+    };
   }
 
   let topLevelFiles: string[] = [];
@@ -149,16 +232,31 @@ export async function detectTestCommand(rootDir: string): Promise<{
     topLevelFiles = [];
   }
 
-  return { detected: false, framework: 'unknown', command: null, topLevelFiles };
+  return {
+    detected: false,
+    framework: 'unknown',
+    command: null,
+    ...(rootCheck.diagnosticScripts.length > 0 ? { diagnosticScripts: rootCheck.diagnosticScripts } : {}),
+    topLevelFiles,
+  };
 }
+
+const ZERO_FAILURE_FALSE_POSITIVE =
+  /\b0\s+(?:failed|failing|errors?|failures?)\b|\b(?:fail|failed|errors?|failures?)\s*:\s*0\b|\bno\s+errors?\b/i;
+
+const FAILURE_LINE_PATTERN =
+  /(?:^|\s)(?:FAIL|FAILED|ERROR|not ok|✖|×|❯|●)(?:\s|$|:)|(?:AssertionError|TypeError|SyntaxError|ReferenceError|RangeError|Traceback|--- FAIL:|error\[E\d+\]|\[ERROR\]|test\s+\S+\s+\.\.\.\s+FAILED|\bError:)/;
 
 export function extractFailureHighlights(combinedOutput: string): string[] {
   const lines = combinedOutput.split(/\r?\n/);
   const highlights: string[] = [];
-  const pattern = /\b(FAIL|ERROR|Error:|AssertionError|TypeError|SyntaxError|ReferenceError|Traceback|not ok|✖)\b/;
   for (let i = 0; i < lines.length; i++) {
-    if (pattern.test(lines[i])) {
-      highlights.push(`L${i + 1}: ${lines[i].trim()}`);
+    const trimmed = lines[i].trim();
+    if (!trimmed || ZERO_FAILURE_FALSE_POSITIVE.test(trimmed)) {
+      continue;
+    }
+    if (FAILURE_LINE_PATTERN.test(trimmed)) {
+      highlights.push(`L${i + 1}: ${trimmed}`);
       if (highlights.length >= 25) {
         break;
       }

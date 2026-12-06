@@ -79,7 +79,12 @@ export async function runAgentLoop(params: RunAgentLoopParams): Promise<RunAgent
 
       let resultObj: Record<string, unknown>;
       let ok = true;
-      if (!tool) {
+      if (typeof args.__malformedJson === 'string') {
+        ok = false;
+        resultObj = {
+          error: `Malformed JSON arguments for tool "${name}". Re-send valid JSON object arguments.`,
+        };
+      } else if (!tool) {
         ok = false;
         resultObj = { error: `Unknown tool: ${name}` };
       } else {

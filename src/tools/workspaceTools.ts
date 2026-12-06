@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { Type } from '@google/genai';
-import { resolveSafePath, toWorkspaceRelative } from './pathUtils.js';
+import { assertNoSymlinkEscape, resolveSafePath, toWorkspaceRelative } from './pathUtils.js';
 import type { ToolContext, ToolDefinition } from './types.js';
 
 const IGNORED_DIRS = new Set([
@@ -86,6 +86,7 @@ export function createWorkspaceTools(): ToolDefinition[] {
     },
     execute: async (args, ctx) => {
       const target = resolveSafePath(ctx.rootDir, String(args.path ?? '.'));
+      await assertNoSymlinkEscape(ctx.rootDir, target);
       const recursive = args.recursive !== false;
       const maxEntries = Math.min(Math.max(Number(args.maxEntries ?? 200), 1), 500);
       const entries: string[] = [];
@@ -116,6 +117,7 @@ export function createWorkspaceTools(): ToolDefinition[] {
     },
     execute: async (args, ctx) => {
       const target = resolveSafePath(ctx.rootDir, String(args.path));
+      await assertNoSymlinkEscape(ctx.rootDir, target);
       const raw = await fs.readFile(target, 'utf8');
       const lines = raw.split(/\r?\n/);
       const startLine = Math.max(1, Number(args.startLine ?? 1));
@@ -151,6 +153,7 @@ export function createWorkspaceTools(): ToolDefinition[] {
     execute: async (args, ctx) => {
       const query = String(args.query);
       const target = resolveSafePath(ctx.rootDir, String(args.path ?? '.'));
+      await assertNoSymlinkEscape(ctx.rootDir, target);
       const isRegex = Boolean(args.isRegex);
       const maxMatches = Math.min(Math.max(Number(args.maxMatches ?? 50), 1), 200);
       const regex = isRegex ? new RegExp(query, 'i') : null;
@@ -218,6 +221,7 @@ export function createWorkspaceTools(): ToolDefinition[] {
     },
     execute: async (args, ctx) => {
       const target = resolveSafePath(ctx.rootDir, String(args.path));
+      await assertNoSymlinkEscape(ctx.rootDir, target);
       const rel = toWorkspaceRelative(ctx.rootDir, target);
       const content = String(args.content ?? '');
 
@@ -255,6 +259,7 @@ export function createWorkspaceTools(): ToolDefinition[] {
     },
     execute: async (args, ctx) => {
       const targetPath = resolveSafePath(ctx.rootDir, String(args.path));
+      await assertNoSymlinkEscape(ctx.rootDir, targetPath);
       const rel = toWorkspaceRelative(ctx.rootDir, targetPath);
       const targetText = String(args.target);
       const replacement = String(args.replacement);

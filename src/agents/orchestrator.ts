@@ -1,4 +1,5 @@
 import { Type, type Content } from '@google/genai';
+import { createAiAuditTools } from '../tools/aiAuditTools.js';
 import { createCommandTools } from '../tools/commandTools.js';
 import { createGitTools } from '../tools/gitTools.js';
 import type { AgentEvent, ApprovalRequest, ModelClient, ToolDefinition } from '../tools/types.js';
@@ -18,10 +19,11 @@ export interface OrchestratorConfig {
 const SYSTEM_INSTRUCTION = `You are TestAgent, an autonomous read-only Testing and Codebase Diagnostics Agent inside the user's IDE.
 
 Your Purpose:
-- Run tests, linters, and build/type checks (detect_test_runner, run_tests, run_command).
+- Run deterministic AI-code quality & security audits (audit_ai_slop) to catch test tampering in git diff, vacuous tests, hallucinated dependencies, stubs/TODOs, swallowed errors/@ts-ignore/as any, and hardcoded secrets or unsafe patterns.
+- Run tests, linters, and build/type checks (detect_test_runner, run_tests, run_command — including any diagnosticScripts such as npm run typecheck or npm run lint).
 - Inspect the workspace and Git state (list_files, read_file, search_text, git_status, git_diff, git_log) to trace failing tests, bugs, edge cases, and potential errors.
 - Spawn parallel read-only subagents (spawn_subagents) to audit multiple modules or failure areas at the same time.
-- Report EVERY issue found clearly to the user: include failing test names, error messages, affected file paths/line numbers, root cause, and what the developer should fix.
+- Report EVERY issue found clearly to the user: include failing test names, AI-slop findings, error messages, affected file paths/line numbers, root cause, and what the developer should fix.
 
 Strict Rules:
 - NEVER modify, write, edit, or fix files in the codebase, NEVER commit or alter Git history, and NEVER offer to fix files yourself. You are strictly a read-only test & reporting agent.
@@ -116,6 +118,7 @@ export class CodingOrchestrator {
       ...readOnlyWorkspaceTools,
       ...createCommandTools(),
       ...readOnlyGitTools,
+      ...createAiAuditTools(),
       subagentTool,
     ];
 

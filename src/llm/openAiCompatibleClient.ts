@@ -273,9 +273,14 @@ export class OpenAICompatibleModelClient implements ModelClient {
         let args: Record<string, unknown> = {};
         if (tc.function?.arguments) {
           try {
-            args = JSON.parse(tc.function.arguments) as Record<string, unknown>;
+            const parsedArgs = JSON.parse(tc.function.arguments);
+            if (parsedArgs && typeof parsedArgs === 'object' && !Array.isArray(parsedArgs)) {
+              args = parsedArgs as Record<string, unknown>;
+            } else {
+              args = { __malformedJson: tc.function.arguments };
+            }
           } catch {
-            args = {};
+            args = { __malformedJson: tc.function.arguments };
           }
         }
         const call: FunctionCall = {
