@@ -17,6 +17,7 @@
     "onView:multiAgentCoder.sidebar",
     "onCommand:multiAgentCoder.openChat",
     "onCommand:multiAgentCoder.setApiKey",
+    "onCommand:multiAgentCoder.selectProvider",
     "onCommand:multiAgentCoder.runAndReportTests",
     "onCommand:multiAgentCoder.gitSummary"
   ],
@@ -47,7 +48,11 @@
       },
       {
         "command": "multiAgentCoder.setApiKey",
-        "title": "TestAgent: Set Gemini API Key"
+        "title": "TestAgent: Set API Key (Gemini / OpenAI-Compatible)"
+      },
+      {
+        "command": "multiAgentCoder.selectProvider",
+        "title": "TestAgent: Switch AI Provider (BYOK / Local)"
       },
       {
         "command": "multiAgentCoder.runAndReportTests",
@@ -61,15 +66,47 @@
     "configuration": {
       "title": "TestAgent",
       "properties": {
+        "multiAgentCoder.provider": {
+          "type": "string",
+          "enum": ["auto", "gemini", "ollama", "openai_compatible"],
+          "enumDescriptions": [
+            "Use your own API key if configured, otherwise fall back to a local Ollama server.",
+            "Use Google Gemini API (Bring Your Own Key).",
+            "Use a local open-source model via Ollama (no API key required).",
+            "Use any OpenAI-compatible endpoint (OpenAI, Groq, OpenRouter, LM Studio, vLLM)."
+          ],
+          "default": "auto",
+          "description": "AI provider mode (Bring Your Own Key or local open-source model)."
+        },
         "multiAgentCoder.model": {
           "type": "string",
           "default": "gemini-3.5-flash-lite",
-          "description": "Primary Gemini model used by the orchestrator agent."
+          "description": "Primary Gemini model used when provider is Gemini."
         },
         "multiAgentCoder.subagentModel": {
           "type": "string",
           "default": "gemini-3.5-flash-lite",
-          "description": "Gemini model used by parallel subagents."
+          "description": "Gemini model used by parallel subagents when provider is Gemini."
+        },
+        "multiAgentCoder.localBaseUrl": {
+          "type": "string",
+          "default": "http://localhost:11434/v1",
+          "description": "Base URL for local open-source model server (e.g. Ollama http://localhost:11434/v1 or LM Studio http://localhost:1234/v1)."
+        },
+        "multiAgentCoder.localModel": {
+          "type": "string",
+          "default": "qwen2.5-coder:7b",
+          "description": "Local open-source model name (used in Ollama mode or auto-fallback)."
+        },
+        "multiAgentCoder.openAiBaseUrl": {
+          "type": "string",
+          "default": "https://api.openai.com/v1",
+          "description": "Base URL for OpenAI-compatible APIs (OpenAI, Groq, OpenRouter, LM Studio)."
+        },
+        "multiAgentCoder.openAiModel": {
+          "type": "string",
+          "default": "gpt-4o-mini",
+          "description": "Model name used for OpenAI-compatible APIs."
         },
         "multiAgentCoder.maxParallelSubagents": {
           "type": "number",

@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { promptAndSaveApiKey, SidebarProvider } from './ui/sidebarProvider.js';
+import { promptAndSaveApiKey, selectProviderCommand, SidebarProvider } from './ui/sidebarProvider.js';
 
 export function activate(context: vscode.ExtensionContext): void {
   const sidebarProvider = new SidebarProvider(context);
@@ -13,6 +13,12 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('multiAgentCoder.setApiKey', async () => {
       const updated = await promptAndSaveApiKey(context);
+      if (updated) {
+        await sidebarProvider.refreshState();
+      }
+    }),
+    vscode.commands.registerCommand('multiAgentCoder.selectProvider', async () => {
+      const updated = await selectProviderCommand();
       if (updated) {
         await sidebarProvider.refreshState();
       }

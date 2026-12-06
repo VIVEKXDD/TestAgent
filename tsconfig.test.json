@@ -10,6 +10,7 @@
     "src/tools/**/*.ts",
     "src/agents/**/*.ts",
     "src/gemini/**/*.ts",
+    "src/llm/**/*.ts",
     "src/ui/markdownRenderer.ts",
     "src/ui/webviewHtml.ts",
     "src/test/**/*.ts"

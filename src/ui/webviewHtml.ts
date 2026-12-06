@@ -53,6 +53,19 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       padding: 6px 10px;
       border-bottom: 1px solid var(--vscode-panel-border);
     }
+    .toolbar-actions {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+    }
+    select {
+      background: var(--vscode-dropdown-background);
+      color: var(--vscode-dropdown-foreground);
+      border: 1px solid var(--vscode-dropdown-border);
+      border-radius: 4px;
+      padding: 3px 6px;
+      font-size: 11px;
+    }
     button {
       background: var(--vscode-button-secondaryBackground);
       color: var(--vscode-button-secondaryForeground);
@@ -253,10 +266,16 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
   <div class="toolbar">
     <div class="toolbar-left">
       <span id="statusDot" class="dot"></span>
-      <span id="statusText">Checking API key...</span>
+      <span id="statusText">Checking AI provider...</span>
     </div>
-    <div>
-      <button id="apiKeyBtn" title="Set Gemini API Key">API Key</button>
+    <div class="toolbar-actions">
+      <select id="providerSelect" title="AI Provider (BYOK or Local Open-Source Fallback)">
+        <option value="auto">Auto</option>
+        <option value="gemini">Gemini</option>
+        <option value="ollama">Local (Ollama)</option>
+        <option value="openai_compatible">OpenAI-Compat</option>
+      </select>
+      <button id="apiKeyBtn" title="Set API Key (BYOK)">API Key</button>
       <button id="newChatBtn" title="Reset conversation">New Chat</button>
     </div>
   </div>
@@ -273,7 +292,7 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
   </div>
 
   <div id="messages" class="messages">
-    <div class="msg assistant">Ready. I am TestAgent (read-only): ask me to run your test suite, trace failures, or audit your codebase — I will report all existing issues without modifying any files.</div>
+    <div class="msg assistant">Ready. I am TestAgent (read-only): bring your own API key (Gemini / OpenAI-compatible) or run a local open-source model with Ollama, and ask me to run tests and report issues without modifying your files.</div>
   </div>
 
   <div id="approvalCard" class="approval">
@@ -305,6 +324,7 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     const stopBtn = document.getElementById('stopBtn');
     const statusDot = document.getElementById('statusDot');
     const statusText = document.getElementById('statusText');
+    const providerSelect = document.getElementById('providerSelect');
     const subagentsPanel = document.getElementById('subagentsPanel');
     const subagentsList = document.getElementById('subagentsList');
     const approvalCard = document.getElementById('approvalCard');
@@ -347,6 +367,9 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     sendBtn.addEventListener('click', () => sendPrompt(promptInput.value));
     stopBtn.addEventListener('click', () => vscode.postMessage({ type: 'stopRun' }));
     document.getElementById('apiKeyBtn').addEventListener('click', () => vscode.postMessage({ type: 'setApiKey' }));
+    providerSelect.addEventListener('change', () => {
+      vscode.postMessage({ type: 'changeProvider', provider: providerSelect.value });
+    });
     document.getElementById('newChatBtn').addEventListener('click', () => {
       messagesEl.innerHTML = '';
       subagentsPanel.classList.remove('visible');
@@ -422,8 +445,11 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     window.addEventListener('message', (event) => {
       const msg = event.data;
       if (msg.type === 'state') {
-        statusDot.className = msg.hasApiKey ? 'dot' : 'dot missing';
-        statusText.textContent = msg.hasApiKey ? ('Model: ' + msg.model) : 'Set Gemini API Key';
+        statusDot.className = msg.ready ? 'dot' : 'dot missing';
+        statusText.textContent = msg.statusLabel || 'Ready';
+        if (msg.provider) {
+          providerSelect.value = msg.provider;
+        }
       } else if (msg.type === 'status') {
         statusText.textContent = msg.message;
       } else if (msg.type === 'tool_start') {
