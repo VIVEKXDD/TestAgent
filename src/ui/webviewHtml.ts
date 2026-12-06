@@ -1,0 +1,403 @@
+export function getWebviewHtml(nonce: string, cspSource: string): string {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src 'nonce-${nonce}';" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Coding Agents</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 0;
+      font-family: var(--vscode-font-family);
+      font-size: var(--vscode-font-size);
+      color: var(--vscode-foreground);
+      background: var(--vscode-sideBar-background);
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+    }
+    .toolbar {
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--vscode-panel-border);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      opacity: 0.9;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--vscode-testing-iconPassed);
+      display: inline-block;
+    }
+    .dot.missing { background: var(--vscode-testing-iconFailed); }
+    .dot.busy { background: var(--vscode-progressBar-background); }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--vscode-panel-border);
+    }
+    button {
+      background: var(--vscode-button-secondaryBackground);
+      color: var(--vscode-button-secondaryForeground);
+      border: 1px solid transparent;
+      border-radius: 4px;
+      padding: 4px 8px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+    button.primary {
+      background: var(--vscode-button-background);
+      color: var(--vscode-button-foreground);
+    }
+    button.primary:hover { background: var(--vscode-button-hoverBackground); }
+    button.danger {
+      background: var(--vscode-inputValidation-errorBackground);
+      border-color: var(--vscode-inputValidation-errorBorder);
+      color: var(--vscode-foreground);
+    }
+    .subagents {
+      display: none;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--vscode-panel-border);
+      background: var(--vscode-editorWidget-background);
+      font-size: 11px;
+    }
+    .subagents.visible { display: block; }
+    .subagents-title {
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .subagent-item {
+      padding: 4px 6px;
+      margin-bottom: 4px;
+      border-radius: 4px;
+      background: var(--vscode-sideBarSectionHeader-background);
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .badge {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 10px;
+      background: var(--vscode-badge-background);
+      color: var(--vscode-badge-foreground);
+      white-space: nowrap;
+      align-self: center;
+    }
+    .messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .msg {
+      padding: 8px 10px;
+      border-radius: 6px;
+      line-height: 1.45;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .msg.user {
+      background: var(--vscode-input-background);
+      border: 1px solid var(--vscode-input-border);
+      align-self: flex-end;
+      max-width: 92%;
+    }
+    .msg.assistant {
+      background: var(--vscode-editor-background);
+      border: 1px solid var(--vscode-panel-border);
+    }
+    .msg.tool {
+      font-family: var(--vscode-editor-font-family);
+      font-size: 11px;
+      padding: 5px 8px;
+      opacity: 0.85;
+      border-left: 3px solid var(--vscode-textLink-foreground);
+      background: var(--vscode-editorWidget-background);
+    }
+    .msg.error {
+      border-left: 3px solid var(--vscode-testing-iconFailed);
+      background: var(--vscode-inputValidation-errorBackground);
+    }
+    .approval {
+      display: none;
+      margin: 0 10px 8px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--vscode-inputValidation-warningBorder);
+      background: var(--vscode-inputValidation-warningBackground);
+    }
+    .approval.visible { display: block; }
+    .approval-title { font-weight: 600; margin-bottom: 4px; }
+    .approval pre {
+      margin: 6px 0;
+      padding: 6px;
+      max-height: 120px;
+      overflow: auto;
+      font-size: 11px;
+      background: var(--vscode-editor-background);
+      border-radius: 4px;
+      white-space: pre-wrap;
+    }
+    .approval-actions { display: flex; gap: 6px; margin-top: 6px; }
+    .composer {
+      padding: 8px 10px;
+      border-top: 1px solid var(--vscode-panel-border);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    textarea {
+      width: 100%;
+      min-height: 60px;
+      max-height: 160px;
+      resize: vertical;
+      background: var(--vscode-input-background);
+      color: var(--vscode-input-foreground);
+      border: 1px solid var(--vscode-input-border);
+      border-radius: 4px;
+      padding: 6px 8px;
+      font-family: var(--vscode-font-family);
+      font-size: var(--vscode-font-size);
+    }
+    .composer-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .hint { font-size: 10px; opacity: 0.7; }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <div class="toolbar-left">
+      <span id="statusDot" class="dot"></span>
+      <span id="statusText">Checking API key...</span>
+    </div>
+    <div>
+      <button id="apiKeyBtn" title="Set Gemini API Key">API Key</button>
+      <button id="newChatBtn" title="Reset conversation">New Chat</button>
+    </div>
+  </div>
+
+  <div class="btn-row">
+    <button id="quickTestsBtn">Run &amp; Debug Tests</button>
+    <button id="quickGitBtn">Git Summary</button>
+    <button id="quickParallelBtn">Parallel Review</button>
+  </div>
+
+  <div id="subagentsPanel" class="subagents">
+    <div class="subagents-title">Parallel Subagents</div>
+    <div id="subagentsList"></div>
+  </div>
+
+  <div id="messages" class="messages">
+    <div class="msg assistant">Ready. Ask me to explore your repo, run and debug failing tests, manage Git commits/branches, or spin up parallel subagents.</div>
+  </div>
+
+  <div id="approvalCard" class="approval">
+    <div id="approvalTitle" class="approval-title"></div>
+    <div id="approvalSummary"></div>
+    <pre id="approvalDetails"></pre>
+    <div class="approval-actions">
+      <button id="approveBtn" class="primary">Approve</button>
+      <button id="denyBtn" class="danger">Deny</button>
+    </div>
+  </div>
+
+  <div class="composer">
+    <textarea id="promptInput" placeholder="Ask your coding agent... (Enter to send, Shift+Enter for newline)"></textarea>
+    <div class="composer-footer">
+      <span class="hint">Gemini Multi-Agent</span>
+      <div>
+        <button id="stopBtn" class="danger" style="display:none;">Stop</button>
+        <button id="sendBtn" class="primary">Send</button>
+      </div>
+    </div>
+  </div>
+
+  <script nonce="${nonce}">
+    const vscode = acquireVsCodeApi();
+    const messagesEl = document.getElementById('messages');
+    const promptInput = document.getElementById('promptInput');
+    const sendBtn = document.getElementById('sendBtn');
+    const stopBtn = document.getElementById('stopBtn');
+    const statusDot = document.getElementById('statusDot');
+    const statusText = document.getElementById('statusText');
+    const subagentsPanel = document.getElementById('subagentsPanel');
+    const subagentsList = document.getElementById('subagentsList');
+    const approvalCard = document.getElementById('approvalCard');
+    const approvalTitle = document.getElementById('approvalTitle');
+    const approvalSummary = document.getElementById('approvalSummary');
+    const approvalDetails = document.getElementById('approvalDetails');
+    let pendingApprovalId = null;
+
+    function appendMessage(kind, text) {
+      const div = document.createElement('div');
+      div.className = 'msg ' + kind;
+      div.textContent = text;
+      messagesEl.appendChild(div);
+      messagesEl.scrollTop = messagesEl.scrollHeight;
+    }
+
+    function setBusy(busy) {
+      sendBtn.disabled = busy;
+      stopBtn.style.display = busy ? 'inline-block' : 'none';
+      if (busy) {
+        statusDot.className = 'dot busy';
+      }
+    }
+
+    function sendPrompt(text) {
+      const clean = text.trim();
+      if (!clean) return;
+      appendMessage('user', clean);
+      promptInput.value = '';
+      setBusy(true);
+      vscode.postMessage({ type: 'sendPrompt', text: clean });
+    }
+
+    sendBtn.addEventListener('click', () => sendPrompt(promptInput.value));
+    stopBtn.addEventListener('click', () => vscode.postMessage({ type: 'stopRun' }));
+    document.getElementById('apiKeyBtn').addEventListener('click', () => vscode.postMessage({ type: 'setApiKey' }));
+    document.getElementById('newChatBtn').addEventListener('click', () => {
+      messagesEl.innerHTML = '';
+      subagentsPanel.classList.remove('visible');
+      appendMessage('assistant', 'Started a new chat session.');
+      vscode.postMessage({ type: 'newChat' });
+    });
+
+    document.getElementById('quickTestsBtn').addEventListener('click', () => {
+      sendPrompt('Detect the test runner, run the test suite, and if anything fails, diagnose the root cause and fix it.');
+    });
+    document.getElementById('quickGitBtn').addEventListener('click', () => {
+      sendPrompt('Inspect git status and recent diff, summarize the changes, and suggest a clean commit message.');
+    });
+    document.getElementById('quickParallelBtn').addEventListener('click', () => {
+      sendPrompt('Spawn parallel read-only subagents to review this project for bugs, missing tests, and code quality issues.');
+    });
+
+    document.getElementById('approveBtn').addEventListener('click', () => {
+      if (!pendingApprovalId) return;
+      vscode.postMessage({ type: 'approvalDecision', id: pendingApprovalId, approved: true });
+      pendingApprovalId = null;
+      approvalCard.classList.remove('visible');
+    });
+    document.getElementById('denyBtn').addEventListener('click', () => {
+      if (!pendingApprovalId) return;
+      vscode.postMessage({ type: 'approvalDecision', id: pendingApprovalId, approved: false });
+      pendingApprovalId = null;
+      approvalCard.classList.remove('visible');
+    });
+
+    promptInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendPrompt(promptInput.value);
+      }
+    });
+
+    function formatToolStatus(toolName) {
+      if (toolName === 'list_files' || toolName === 'read_file' || toolName === 'search_text') {
+        return 'Inspecting workspace...';
+      }
+      if (toolName === 'detect_test_runner' || toolName === 'run_tests') {
+        return 'Running tests...';
+      }
+      if (toolName === 'run_command') {
+        return 'Running command...';
+      }
+      if (toolName.startsWith('git_')) {
+        return 'Checking Git...';
+      }
+      if (toolName === 'write_file' || toolName === 'edit_file') {
+        return 'Updating files...';
+      }
+      if (toolName === 'spawn_subagents') {
+        return 'Running parallel subagents...';
+      }
+      return 'Working...';
+    }
+
+    function formatErrorMessage(raw) {
+      if (typeof raw !== 'string') return 'Unexpected error.';
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.error && parsed.error.message) {
+          return parsed.error.message;
+        }
+      } catch {
+        // Not raw JSON
+      }
+      return raw;
+    }
+
+    window.addEventListener('message', (event) => {
+      const msg = event.data;
+      if (msg.type === 'state') {
+        statusDot.className = msg.hasApiKey ? 'dot' : 'dot missing';
+        statusText.textContent = msg.hasApiKey ? ('Model: ' + msg.model) : 'Set Gemini API Key';
+      } else if (msg.type === 'status') {
+        statusText.textContent = msg.message;
+      } else if (msg.type === 'tool_start') {
+        statusText.textContent = formatToolStatus(msg.toolName);
+      } else if (msg.type === 'tool_end') {
+        // Keep chat clean: only update live status instead of printing every file/tool step.
+        statusText.textContent = msg.ok ? 'Thinking...' : 'Checking issue...';
+      } else if (msg.type === 'subagent_update') {
+        subagentsPanel.classList.add('visible');
+        subagentsList.innerHTML = '';
+        for (const t of msg.tasks) {
+          const row = document.createElement('div');
+          row.className = 'subagent-item';
+          const left = document.createElement('span');
+          left.textContent = t.role + (t.isolatedWorktree ? ' [' + t.isolatedWorktree + ']' : '');
+          const badge = document.createElement('span');
+          badge.className = 'badge';
+          badge.textContent = t.status;
+          row.appendChild(left);
+          row.appendChild(badge);
+          subagentsList.appendChild(row);
+        }
+      } else if (msg.type === 'approval_request') {
+        pendingApprovalId = msg.request.id;
+        approvalTitle.textContent = 'Approval Required: ' + msg.request.toolName + ' (' + msg.request.risk + ')';
+        approvalSummary.textContent = msg.request.summary;
+        approvalDetails.textContent = msg.request.details || '';
+        approvalDetails.style.display = msg.request.details ? 'block' : 'none';
+        approvalCard.classList.add('visible');
+      } else if (msg.type === 'assistant_message') {
+        appendMessage('assistant', msg.text || '(No response)');
+        setBusy(false);
+        vscode.postMessage({ type: 'refreshState' });
+      } else if (msg.type === 'error') {
+        appendMessage('error', formatErrorMessage(msg.message));
+        setBusy(false);
+        vscode.postMessage({ type: 'refreshState' });
+      }
+    });
+
+    vscode.postMessage({ type: 'ready' });
+  </script>
+</body>
+</html>`;
+}

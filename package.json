@@ -1,0 +1,110 @@
+{
+  "name": "multi-agent-coder",
+  "displayName": "Coding Agents (Gemini Multi-Agent)",
+  "description": "Gemini-powered coding agent extension that runs tests, debugs errors, manages Git, and spawns parallel subagents.",
+  "version": "0.1.0",
+  "publisher": "local-dev",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "AI",
+    "Programming Languages",
+    "Testing",
+    "SCM Providers"
+  ],
+  "activationEvents": [
+    "onView:multiAgentCoder.sidebar",
+    "onCommand:multiAgentCoder.openChat",
+    "onCommand:multiAgentCoder.setApiKey",
+    "onCommand:multiAgentCoder.runAndFixTests",
+    "onCommand:multiAgentCoder.gitSummary"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "multiAgentCoder",
+          "title": "Coding Agents",
+          "icon": "media/agent-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "multiAgentCoder": [
+        {
+          "type": "webview",
+          "id": "multiAgentCoder.sidebar",
+          "name": "Agent Chat"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "multiAgentCoder.openChat",
+        "title": "Coding Agents: Open Agent Chat"
+      },
+      {
+        "command": "multiAgentCoder.setApiKey",
+        "title": "Coding Agents: Set Gemini API Key"
+      },
+      {
+        "command": "multiAgentCoder.runAndFixTests",
+        "title": "Coding Agents: Run & Debug Tests"
+      },
+      {
+        "command": "multiAgentCoder.gitSummary",
+        "title": "Coding Agents: Git Status & Commit"
+      }
+    ],
+    "configuration": {
+      "title": "Coding Agents",
+      "properties": {
+        "multiAgentCoder.model": {
+          "type": "string",
+          "default": "gemini-3.5-flash-lite",
+          "description": "Primary Gemini model used by the orchestrator agent."
+        },
+        "multiAgentCoder.subagentModel": {
+          "type": "string",
+          "default": "gemini-3.5-flash-lite",
+          "description": "Gemini model used by parallel subagents."
+        },
+        "multiAgentCoder.maxParallelSubagents": {
+          "type": "number",
+          "default": 4,
+          "minimum": 1,
+          "maximum": 8,
+          "description": "Maximum number of subagents to run concurrently."
+        },
+        "multiAgentCoder.autoApproveWrites": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically approve file write/edit operations without prompting."
+        },
+        "multiAgentCoder.autoApproveTests": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically approve running detected test commands without prompting."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "compile": "tsc --noEmit && node esbuild.config.mjs",
+    "watch": "node esbuild.config.mjs --watch",
+    "compile:tests": "tsc -p tsconfig.test.json",
+    "test": "npm run compile && npm run compile:tests && node --test out-test/test/*.test.js",
+    "package": "npm run compile"
+  },
+  "dependencies": {
+    "@google/genai": "^1.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.90.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0"
+  }
+}

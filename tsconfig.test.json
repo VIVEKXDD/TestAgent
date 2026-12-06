@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "CommonJS",
+    "moduleResolution": "Node",
+    "outDir": "out-test",
+    "rootDir": "src"
+  },
+  "include": [
+    "src/tools/**/*.ts",
+    "src/agents/**/*.ts",
+    "src/gemini/**/*.ts",
+    "src/test/**/*.ts"
+  ],
+  "exclude": ["src/extension.ts", "src/ui/**/*.ts"]
+}
