@@ -323,11 +323,63 @@ export function isPythonModuleDeclared(mod: string, declaredDeps: Set<string>): 
   return false;
 }
 
+export async function loadNpmRegistryOverrides(rootDir: string): Promise<{
+  customDefaultRegistry?: string;
+  scopedRegistries: Map<string, string>;
+}> {
+  const scopedRegistries = new Map<string, string>();
+  let customDefaultRegistry: string | undefined;
+
+  try {
+    const raw = await fs.readFile(path.join(rootDir, '.npmrc'), 'utf8');
+    for (const line of raw.split(/\r?\n/)) {
+      const clean = line.replace(/#.*$/, '').trim();
+      if (!clean) continue;
+      const scopeMatch = clean.match(/^(@[^:]+):registry\s*=\s*(\S+)/);
+      if (scopeMatch) {
+        scopedRegistries.set(scopeMatch[1], scopeMatch[2].replace(/\/+$/, ''));
+        continue;
+      }
+      const defaultMatch = clean.match(/^registry\s*=\s*(\S+)/);
+      if (defaultMatch && !defaultMatch[1].includes('registry.npmjs.org')) {
+        customDefaultRegistry = defaultMatch[1].replace(/\/+$/, '');
+      }
+    }
+  } catch {
+    // No .npmrc
+  }
+
+  return { customDefaultRegistry, scopedRegistries };
+}
+
+const REGISTRY_EXISTS_CACHE = new Map<string, { exists: boolean | null; expiresAt: number }>();
+const REGISTRY_CACHE_TTL_MS = 15 * 60 * 1000;
+
+export function clearRegistryCheckCache(): void {
+  REGISTRY_EXISTS_CACHE.clear();
+}
+
 export async function checkPackageExistsInRegistry(
   ecosystem: 'npm' | 'pypi',
   pkgName: string,
-  fetchFn: typeof fetch = fetch
-): Promise<boolean | null> {
+  fetchFn: typeof fetch = fetch,
+  registryOverrides?: { customDefaultRegistry?: string; scopedRegistries?: Map<string, string> }
+): Promise<{ exists: boolean | null; isPrivateOrScoped: boolean }> {
+  const isScopedNpm = ecosystem === 'npm' && pkgName.startsWith('@');
+  const scope = isScopedNpm ? pkgName.split('/')[0] : undefined;
+  const scopedReg = scope ? registryOverrides?.scopedRegistries?.get(scope) : undefined;
+
+  if (ecosystem === 'npm' && (scopedReg || registryOverrides?.customDefaultRegistry)) {
+    // Private/custom registry configured in .npmrc — do not leak package names to public registry
+    return { exists: null, isPrivateOrScoped: true };
+  }
+
+  const cacheKey = `${ecosystem}:${pkgName}`;
+  const cached = REGISTRY_EXISTS_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now() && fetchFn === fetch) {
+    return { exists: cached.exists, isPrivateOrScoped: isScopedNpm };
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 3000);
   try {
@@ -336,15 +388,18 @@ export async function checkPackageExistsInRegistry(
         ? `https://registry.npmjs.org/${encodeURIComponent(pkgName)}`
         : `https://pypi.org/pypi/${encodeURIComponent(pkgName)}/json`;
     const res = await fetchFn(url, { method: 'HEAD', signal: controller.signal });
+    let exists: boolean | null = null;
     if (res.status === 404) {
-      return false;
+      exists = false;
+    } else if (res.ok) {
+      exists = true;
     }
-    if (res.ok) {
-      return true;
+    if (fetchFn === fetch && exists !== null) {
+      REGISTRY_EXISTS_CACHE.set(cacheKey, { exists, expiresAt: Date.now() + REGISTRY_CACHE_TTL_MS });
     }
-    return null;
+    return { exists, isPrivateOrScoped: isScopedNpm };
   } catch {
-    return null;
+    return { exists: null, isPrivateOrScoped: isScopedNpm };
   } finally {
     clearTimeout(timer);
   }

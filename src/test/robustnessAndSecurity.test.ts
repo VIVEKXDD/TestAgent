@@ -192,14 +192,14 @@ test('assertNoSymlinkEscape blocks symlinks resolving outside workspace root (in
   );
 });
 
-test('Real filesystem symlink escape test (skips only if OS sandbox denies symlink creation with EPERM)', async (t) => {
+test('Real filesystem symlink escape test (must pass on Linux/macOS; skips on Windows only if EPERM)', async (t) => {
   const linkPath = path.join(tempDir, 'real-escaped-link');
   const type = process.platform === 'win32' ? 'junction' : 'dir';
   try {
     await fs.symlink(outsideDir, linkPath, type);
   } catch (err: unknown) {
-    if ((err as NodeJS.ErrnoException)?.code === 'EPERM') {
-      t.skip('OS sandbox blocked symlink creation (EPERM)');
+    if (process.platform === 'win32' && (err as NodeJS.ErrnoException)?.code === 'EPERM') {
+      t.skip('Windows sandbox/permissions blocked symlink creation (EPERM)');
       return;
     }
     throw err;

@@ -292,8 +292,13 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       if (runner.diagnosticScripts && runner.diagnosticScripts.length > 0) {
         lines.push(`- **Diagnostic Scripts:** ${runner.diagnosticScripts.map((s) => `\`${s}\``).join(', ')}`);
       }
-      lines.push(`- **Source Files Scanned:** ${audit.scannedFiles}`);
-      lines.push(`- **Total Issues Flagged:** ${audit.totalFindings} (published to Problems panel${audit.suppressedCount ? `, ${audit.suppressedCount} suppressed` : ''})`);
+      lines.push(`- **Source Files Scanned:** ${audit.scannedFiles} (of ${audit.totalDiscoveredFiles} workspace files)`);
+      if (audit.truncationWarning) {
+        lines.push(`- **Partial Scan Warning:** ${audit.truncationWarning}`);
+      }
+      lines.push(
+        `- **Total Issues Flagged:** ${audit.totalFindings} (published to Problems panel${audit.suppressedCount ? `, ${audit.suppressedCount} suppressed` : ''})`
+      );
       lines.push('');
 
       if (audit.findings.length === 0) {

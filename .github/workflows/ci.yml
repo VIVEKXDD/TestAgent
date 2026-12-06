@@ -23,3 +23,6 @@ jobs:
           python-version: '3.12'
       - run: npm ci
       - run: npm test
+      - name: Verify real symlink test ran on Ubuntu (not skipped)
+        if: runner.os == 'Linux'
+        run: node --test --test-name-pattern="Real filesystem symlink" out-test/test/robustnessAndSecurity.test.js

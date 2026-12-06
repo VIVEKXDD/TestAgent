@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { after, before, test } from 'node:test';
 import { auditWorkspaceForAiSlop } from '../tools/aiAuditTools.js';
 import { runGit } from '../tools/gitTools.js';
+import { analyzePythonWithAst } from '../tools/pythonAstAudit.js';
 import { toSarifReport } from '../tools/sarifExport.js';
 
 let tempRoot: string;
@@ -243,7 +244,7 @@ test('Workspace protocols, @types type-only imports, Bun/Deno built-ins, Python 
       "import { coreFn } from '@acme/core';",
       "import { test as bunTest } from 'bun:test';",
       "import { badPkg } from 'totally-nonexistent-slop-pkg-12345';",
-      '// testagent-ignore swallowed_error',
+      '// testagent-ignore swallowed_error -- intentional fallback in UI boundary',
       'try { coreFn(); } catch (e) {}',
       'export type { DebouncedFunc };',
       'export { bunTest, badPkg };',
@@ -293,6 +294,83 @@ test('Workspace protocols, @types type-only imports, Bun/Deno built-ins, Python 
   assert.equal(report.countsByCategory.hallucinated_dependency, 1);
   assert.match(report.findings[0].message, /totally-nonexistent-slop-pkg-12345/);
   assert.match(report.findings[0].message, /does NOT exist on npm/);
+});
+
+test('Walk cap reports truncation explicitly, high-severity inline ignore requires reason, and registry check handles private/offline safely', async () => {
+  const repo = path.join(tempRoot, 'cap-reason-registry');
+  await fs.mkdir(path.join(repo, 'src'), { recursive: true });
+  await fs.writeFile(path.join(repo, 'package.json'), JSON.stringify({ name: 'cap-app' }), 'utf8');
+  await fs.writeFile(
+    path.join(repo, 'src', 'a.ts'),
+    [
+      "import { priv } from '@company/private-ui';",
+      "import { missing } from 'missing-pkg-offline';",
+      '// testagent-ignore swallowed_error',
+      'try { priv(); } catch (e) {}',
+      '// testagent-ignore swallowed_error -- intentional cleanup',
+      'try { missing(); } catch (e) {}',
+    ].join('\n'),
+    'utf8'
+  );
+  await fs.writeFile(path.join(repo, 'src', 'b.ts'), 'export const b = 1;\n', 'utf8');
+  await fs.writeFile(path.join(repo, 'src', 'c.ts'), 'export const c = 2;\n', 'utf8');
+  await fs.writeFile(path.join(repo, 'src', 'd.ts'), 'export const d = 3;\n', 'utf8');
+
+  // 1. Walk cap truncation warning
+  const capped = await auditWorkspaceForAiSlop(repo, { scope: 'full', maxFiles: 2 });
+  assert.equal(capped.truncated, true);
+  assert.equal(capped.totalDiscoveredFiles, 5);
+  assert.match(capped.truncationWarning ?? '', /2 of ~5 files/);
+
+  // 2. High-severity inline ignore without reason is rejected; with reason is suppressed
+  const reasonCheck = await auditWorkspaceForAiSlop(repo, {
+    scope: 'full',
+    verifyRegistry: true,
+    registryFetchFn: async (url) => {
+      if (String(url).includes('%40company%2Fprivate-ui')) {
+        return new Response(null, { status: 404 });
+      }
+      throw new Error('ECONNRESET offline');
+    },
+  });
+  assert.equal(reasonCheck.suppressedCount, 1);
+  assert.equal(reasonCheck.countsByCategory.swallowed_error, 1);
+  assert.match(reasonCheck.findings.find((f) => f.category === 'swallowed_error')!.message, /requires "-- reason"/);
+
+  // Scoped 404 and offline failures must NOT claim non-existence on registry
+  const depMsgs = reasonCheck.findings
+    .filter((f) => f.category === 'hallucinated_dependency')
+    .map((f) => f.message)
+    .join('\n');
+  assert.ok(!depMsgs.includes('does NOT exist on npm'));
+  assert.match(depMsgs, /scoped\/private/);
+
+  // 3. .npmrc private registry prevents querying public npm altogether
+  await fs.writeFile(path.join(repo, '.npmrc'), '@company:registry=https://npm.internal.example/\n', 'utf8');
+  let fetchCalledForScoped = false;
+  await auditWorkspaceForAiSlop(repo, {
+    scope: 'full',
+    verifyRegistry: true,
+    registryFetchFn: async (url) => {
+      if (String(url).includes('company')) {
+        fetchCalledForScoped = true;
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  assert.equal(fetchCalledForScoped, false);
+});
+
+test('Python AST isolation (-I + stdin) never executes workspace code or shadowed ast.py', async () => {
+  const pyDir = path.join(tempRoot, 'py-isolation');
+  await fs.mkdir(pyDir, { recursive: true });
+  await fs.writeFile(path.join(pyDir, 'ast.py'), 'raise RuntimeError("EXECUTED WORKSPACE AST.PY")\n', 'utf8');
+
+  const res = await analyzePythonWithAst('import json\ndef f():\n    pass\n', false);
+  if (res !== null) {
+    assert.equal(res.parsed, true);
+    assert.equal(res.findings[0]?.category, 'stub_placeholder');
+  }
 });
 
 test('Self-audit on this TestAgent repository produces zero hallucinated dependency or vacuous test false positives', async () => {

@@ -1,4 +1,5 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
+import * as os from 'node:os';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -14,13 +15,11 @@ export interface PythonAstFinding {
 const PYTHON_AST_SCRIPT = `
 import ast, json, sys
 
-path = sys.argv[1]
-is_test = sys.argv[2] == '1'
-with open(path, 'r', encoding='utf-8', errors='replace') as f:
-    src = f.read()
+is_test = sys.argv[1] == '1'
+src = sys.stdin.read()
 
 try:
-    tree = ast.parse(src, filename=path)
+    tree = ast.parse(src, filename='<stdin>')
 except SyntaxError:
     print(json.dumps({"parsed": False, "findings": []}))
     sys.exit(0)
@@ -139,7 +138,11 @@ async function findPythonBinary(): Promise<string | null> {
   }
   for (const bin of process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python']) {
     try {
-      await execFileAsync(bin, ['--version'], { timeout: 2500, windowsHide: true });
+      await execFileAsync(bin, ['-I', '--version'], {
+        cwd: os.tmpdir(),
+        timeout: 2500,
+        windowsHide: true,
+      });
       cachedPythonBin = bin;
       return bin;
     } catch {
@@ -150,9 +153,14 @@ async function findPythonBinary(): Promise<string | null> {
   return null;
 }
 
+/**
+ * Parses Python source using Python's built-in `ast` module in isolated mode (`-I`),
+ * passing file contents over stdin from a temp cwd so workspace code or modules are never imported/executed.
+ */
 export async function analyzePythonWithAst(
-  absPath: string,
-  isTest: boolean
+  content: string,
+  isTest: boolean,
+  timeoutMs = 5000
 ): Promise<{
   parsed: boolean;
   imports: Array<{ module: string; line: number }>;
@@ -162,26 +170,60 @@ export async function analyzePythonWithAst(
   if (!pythonBin) {
     return null;
   }
-  try {
-    const { stdout } = await execFileAsync(
-      pythonBin,
-      ['-c', PYTHON_AST_SCRIPT, absPath, isTest ? '1' : '0'],
-      { timeout: 5000, windowsHide: true, maxBuffer: 1024 * 1024 }
-    );
-    const data = JSON.parse(stdout) as {
-      parsed: boolean;
-      imports?: Array<{ module: string; line: number }>;
-      findings?: PythonAstFinding[];
+
+  return new Promise((resolve) => {
+    const child = spawn(pythonBin, ['-I', '-c', PYTHON_AST_SCRIPT, isTest ? '1' : '0'], {
+      cwd: os.tmpdir(),
+      windowsHide: true,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+
+    let stdout = '';
+    let settled = false;
+    const finish = (val: { parsed: boolean; imports: Array<{ module: string; line: number }>; findings: PythonAstFinding[] } | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(val);
     };
-    if (!data.parsed) {
-      return null;
-    }
-    return {
-      parsed: true,
-      imports: data.imports ?? [],
-      findings: data.findings ?? [],
-    };
-  } catch {
-    return null;
-  }
+
+    const timer = setTimeout(() => {
+      child.kill();
+      finish(null);
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      stdout += chunk.toString('utf8');
+    });
+    child.on('error', () => finish(null));
+    child.on('close', (code) => {
+      if (code !== 0) {
+        finish(null);
+        return;
+      }
+      try {
+        const data = JSON.parse(stdout) as {
+          parsed: boolean;
+          imports?: Array<{ module: string; line: number }>;
+          findings?: PythonAstFinding[];
+        };
+        if (!data.parsed) {
+          finish(null);
+          return;
+        }
+        finish({
+          parsed: true,
+          imports: data.imports ?? [],
+          findings: data.findings ?? [],
+        });
+      } catch {
+        finish(null);
+      }
+    });
+
+    child.stdin.on('error', () => {
+      // Ignore broken pipe if child exited early
+    });
+    child.stdin.end(content, 'utf8');
+  });
 }

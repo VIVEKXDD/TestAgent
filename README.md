@@ -8,11 +8,13 @@ Users can run **Instant Scan / Audit Last Changes** with **zero AI calls**, **Br
 
 - **One-Click "Audit Last Changes" & Problems Panel Diagnostics:** Audits uncommitted changes (or `HEAD~1..HEAD`) deterministically, highlights issues in the VS Code Problems panel, and exports **SARIF 2.1.0** reports (`TestAgent: Export Last Audit as SARIF`).
 - **AST-Powered AI-Code Detectors (`audit_ai_slop`):**
-  - Uses the **TypeScript Compiler API** for JS/TS and Python's built-in **`ast` module** (when Python is available, with regex fallback) to detect test tampering across JS/TS/Python/Go/Rust, vacuous tests, hallucinated dependencies (with monorepo, `workspace:*`, `@types/*`, Vite/jsconfig alias, and Python import-name awareness), stubs, swallowed errors, redacted secrets, lockfile/whitespace scope creep, `tests_not_updated`, and low-confidence claim-vs-diff heuristics.
+  - Uses the **TypeScript Compiler API** for JS/TS and Python's built-in **`ast` module** (invoked in `-I` isolated mode via `stdin` from a temp directory with a 5s timeout — never importing or executing workspace Python code) to detect test tampering across JS/TS/Python/Go/Rust, vacuous tests, hallucinated dependencies (with monorepo, `workspace:*`, `@types/*`, Vite/jsconfig alias, and Python import-name awareness), stubs, swallowed errors, redacted secrets, lockfile/whitespace scope creep, `tests_not_updated`, and low-confidence claim-vs-diff heuristics.
+  - Reports partial scans explicitly if a large repository exceeds the 1500-file walk cap.
+  - **Optional Registry Check (`verifyRegistry: true`):** Strictly **opt-in** (disabled by default) because enabling it sends missing dependency names to public npm/PyPI registries; results are cached in memory, offline-safe, and respect `.npmrc` private registries and `@scope` packages.
 - **Suppression & Baselines:**
   - Create a `.testagentignore` file in your repo root (supports path prefixes and `rule:<category>` entries).
-  - Add inline `// testagent-ignore <rule>` or `# testagent-ignore <rule>` comments.
-  - Configure `multiAgentCoder.disabledRules` in VS Code Settings.
+  - Add inline `// testagent-ignore <rule> -- <reason>` or `# testagent-ignore <rule> -- <reason>` comments (high-severity rules require an explicit `-- reason` or they will not be suppressed).
+  - Configure `multiAgentCoder.disabledRules` in VS Code Settings. Suppressed counts are always shown in the audit summary.
 - **Run Tests & Diagnose Failures** (`detect_test_runner`, `run_tests`, `run_command`): Auto-detects npm/vitest/jest, pytest, cargo, go, Maven, Gradle, .NET, Ruby, PHP, and monorepos.
 - **Security Architecture & Prompt-Injection Warnings:**
   - Read-only toolset (no file-edit or commit tools exposed to TestAgent) plus explicit human approval for `run_command` (never auto-approved by file contents).

@@ -8,6 +8,7 @@ import {
   isRuntimeBuiltinSpecifier,
   loadDeclaredNpmManifests,
   loadDeclaredPythonManifests,
+  loadNpmRegistryOverrides,
   type NpmWorkspaceManifests,
   type PythonWorkspaceManifests,
 } from './dependencyResolver.js';
@@ -43,6 +44,9 @@ export interface AuditFinding {
 export interface AuditReport {
   effectiveScope: 'diff' | 'full';
   scannedFiles: number;
+  totalDiscoveredFiles: number;
+  truncated: boolean;
+  truncationWarning?: string;
   suppressedCount: number;
   totalFindings: number;
   countsByCategory: Record<AuditCategory, number>;
@@ -112,15 +116,21 @@ function isSourceCodeFile(relPath: string): boolean {
   return /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|cs|rb|php)$/i.test(relPath);
 }
 
-async function listWorkspaceFiles(rootDir: string): Promise<string[]> {
+async function listWorkspaceFiles(
+  rootDir: string,
+  maxFiles = 1500
+): Promise<{ files: string[]; totalDiscoveredFiles: number; truncated: boolean }> {
   const files: string[] = [];
+  let totalDiscoveredFiles = 0;
+  const countCap = 25_000;
+
   const walk = async (dir: string) => {
-    if (files.length >= 1500) {
+    if (totalDiscoveredFiles >= countCap) {
       return;
     }
     const entries = await fs.readdir(dir, { withFileTypes: true });
     for (const entry of entries) {
-      if (files.length >= 1500) {
+      if (totalDiscoveredFiles >= countCap) {
         break;
       }
       if (IGNORED_DIRS.has(entry.name)) {
@@ -130,12 +140,19 @@ async function listWorkspaceFiles(rootDir: string): Promise<string[]> {
       if (entry.isDirectory()) {
         await walk(full);
       } else {
-        files.push(full);
+        totalDiscoveredFiles += 1;
+        if (files.length < maxFiles) {
+          files.push(full);
+        }
       }
     }
   };
   await walk(rootDir);
-  return files;
+  return {
+    files,
+    totalDiscoveredFiles,
+    truncated: totalDiscoveredFiles > files.length,
+  };
 }
 
 async function loadIgnoreConfig(rootDir: string, disabledRulesOpt?: string[]): Promise<IgnoreConfig> {
@@ -171,16 +188,39 @@ function isPathIgnored(relPath: string, ignoredPaths: string[]): boolean {
   });
 }
 
-function hasInlineSuppression(lines: string[], lineNum: number, category: AuditCategory): boolean {
-  const checkLine = (text?: string): boolean => {
-    if (!text) return false;
-    const m = text.match(/testagent-ignore(?:\s+([a-z0-9_,\s]+))?/i);
-    if (!m) return false;
-    if (!m[1] || !m[1].trim()) return true;
-    const rules = m[1].split(/[,\s]+/).map((r) => r.trim().toLowerCase());
-    return rules.includes(category.toLowerCase());
+function checkInlineSuppression(
+  lines: string[],
+  lineNum: number,
+  category: AuditCategory,
+  severity: AuditFinding['severity']
+): { suppressed: boolean; missingReason?: boolean } {
+  const checkLine = (text?: string): { matched: boolean; hasReason: boolean } => {
+    if (!text) return { matched: false, hasReason: false };
+    const m = text.match(/testagent-ignore(?:\s+([a-z0-9_, ]+?))?(?:\s*(?:--|:)\s*(.+))?$/i);
+    if (!m) return { matched: false, hasReason: false };
+
+    const rawRulePart = (m[1] ?? '').trim();
+    const reasonPart = (m[2] ?? '').trim();
+    const rules = rawRulePart
+      ? rawRulePart.split(/[,\s]+/).map((r) => r.trim().toLowerCase()).filter(Boolean)
+      : [];
+    const ruleApplies = rules.length === 0 || rules.includes(category.toLowerCase());
+    if (!ruleApplies) {
+      return { matched: false, hasReason: false };
+    }
+    return { matched: true, hasReason: reasonPart.length >= 3 };
   };
-  return checkLine(lines[lineNum - 1]) || checkLine(lines[lineNum - 2]);
+
+  const curr = checkLine(lines[lineNum - 1]);
+  const prev = checkLine(lines[lineNum - 2]);
+  const hit = curr.matched ? curr : prev.matched ? prev : null;
+  if (!hit) {
+    return { suppressed: false };
+  }
+  if (severity === 'high' && !hit.hasReason) {
+    return { suppressed: false, missingReason: true };
+  }
+  return { suppressed: true };
 }
 
 interface ParsedDiffInfo {
@@ -412,7 +452,6 @@ function scanPythonFallback(
 }
 
 async function scanPythonAstOrFallback(
-  absPath: string,
   relPath: string,
   content: string,
   pyInfo: PythonWorkspaceManifests,
@@ -420,7 +459,7 @@ async function scanPythonAstOrFallback(
   includeNoisyLine: (lineNum: number) => boolean,
   findings: AuditFinding[]
 ): Promise<void> {
-  const astRes = await analyzePythonWithAst(absPath, inTest);
+  const astRes = await analyzePythonWithAst(content, inTest);
   if (!astRes) {
     scanPythonFallback(relPath, content, pyInfo, inTest, includeNoisyLine, findings);
     return;
@@ -878,16 +917,20 @@ export async function auditWorkspaceForAiSlop(
     disabledRules?: string[];
     verifyRegistry?: boolean;
     registryFetchFn?: typeof fetch;
+    maxFiles?: number;
   }
 ): Promise<AuditReport> {
-  const absFiles = await listWorkspaceFiles(rootDir);
+  const maxFiles = options?.maxFiles ?? 1500;
+  const walkRes = await listWorkspaceFiles(rootDir, maxFiles);
+  const absFiles = walkRes.files;
   const relFiles = absFiles.map((f) => toWorkspaceRelative(rootDir, f));
 
-  const [npmInfo, pyInfo, diffInfo, ignoreCfg] = await Promise.all([
+  const [npmInfo, pyInfo, diffInfo, ignoreCfg, registryOverrides] = await Promise.all([
     loadDeclaredNpmManifests(rootDir, relFiles),
     loadDeclaredPythonManifests(rootDir, relFiles),
     loadGitDiffInfo(rootDir, options?.diffBase),
     loadIgnoreConfig(rootDir, options?.disabledRules),
+    loadNpmRegistryOverrides(rootDir),
   ]);
 
   const requestedScope = options?.scope ?? 'auto';
@@ -946,7 +989,7 @@ export async function auditWorkspaceForAiSlop(
       if (isJsTsFile(rel)) {
         scanJsTsAstFile(rel, content, npmInfo, inTest, includeNoisyLine, fileFindings);
       } else if (rel.endsWith('.py')) {
-        await scanPythonAstOrFallback(abs, rel, content, pyInfo, inTest, includeNoisyLine, fileFindings);
+        await scanPythonAstOrFallback(rel, content, pyInfo, inTest, includeNoisyLine, fileFindings);
       }
 
       scanCommonSecretsAndComments(rel, content, inTest, includeNoisyLine, fileFindings);
@@ -965,9 +1008,9 @@ export async function auditWorkspaceForAiSlop(
 
   await scanGitDiffQuality(rootDir, diffInfo, rawFindings, options?.claim);
 
-  // Optional live npm/PyPI registry check for flagged missing deps (slopsquatting detection)
+  // Optional live npm/PyPI registry check (privacy-aware: opt-in, cached, offline-safe, respects .npmrc & @scope)
   if (options?.verifyRegistry) {
-    const checked = new Map<string, boolean | null>();
+    const checked = new Map<string, { exists: boolean | null; isPrivateOrScoped: boolean }>();
     for (const f of rawFindings) {
       if (f.category !== 'hallucinated_dependency' || !f.snippet) {
         continue;
@@ -975,14 +1018,16 @@ export async function auditWorkspaceForAiSlop(
       const eco: 'npm' | 'pypi' = f.file.endsWith('.py') ? 'pypi' : 'npm';
       const pkgName = eco === 'npm' ? extractPackageRoot(f.snippet) : f.snippet.split('.')[0];
       const key = `${eco}:${pkgName}`;
-      let exists = checked.get(key);
-      if (exists === undefined) {
-        exists = await checkPackageExistsInRegistry(eco, pkgName, options.registryFetchFn);
-        checked.set(key, exists);
+      let regRes = checked.get(key);
+      if (regRes === undefined) {
+        regRes = await checkPackageExistsInRegistry(eco, pkgName, options.registryFetchFn, registryOverrides);
+        checked.set(key, regRes);
       }
-      if (exists === false) {
+      if (regRes.isPrivateOrScoped && regRes.exists !== true) {
+        f.message += ` [Registry check: "${pkgName}" is scoped/private — not checked or unconfirmed on public ${eco}]`;
+      } else if (regRes.exists === false) {
         f.message += ` [Registry check: "${pkgName}" does NOT exist on ${eco} — high slopsquatting/hallucination risk]`;
-      } else if (exists === true) {
+      } else if (regRes.exists === true) {
         f.message += ` [Registry check: "${pkgName}" exists on ${eco} but is missing from manifests]`;
       }
     }
@@ -1002,9 +1047,15 @@ export async function auditWorkspaceForAiSlop(
     }
     if (f.line) {
       const lines = fileContentsByRel.get(f.file);
-      if (lines && hasInlineSuppression(lines, f.line, f.category)) {
-        suppressedCount += 1;
-        continue;
+      if (lines) {
+        const inlineRes = checkInlineSuppression(lines, f.line, f.category, f.severity);
+        if (inlineRes.suppressed) {
+          suppressedCount += 1;
+          continue;
+        }
+        if (inlineRes.missingReason) {
+          f.message += ' (Inline suppression ignored: high-severity rule requires "-- reason")';
+        }
       }
     }
     findings.push(f);
@@ -1027,9 +1078,16 @@ export async function auditWorkspaceForAiSlop(
     countsByCategory[f.category] += 1;
   }
 
+  const truncationWarning = walkRes.truncated
+    ? `Walk cap reached: inspected ${absFiles.length} of ~${walkRes.totalDiscoveredFiles} files (results are partial).`
+    : undefined;
+
   return {
     effectiveScope,
     scannedFiles,
+    totalDiscoveredFiles: walkRes.totalDiscoveredFiles,
+    truncated: walkRes.truncated,
+    ...(truncationWarning ? { truncationWarning } : {}),
     suppressedCount,
     totalFindings: findings.length,
     countsByCategory,
