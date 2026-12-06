@@ -1,3 +1,5 @@
+import { renderMarkdownToHtml } from './markdownRenderer.js';
+
 export function getWebviewHtml(nonce: string, cspSource: string): string {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -112,9 +114,11 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     .msg {
       padding: 8px 10px;
       border-radius: 6px;
-      line-height: 1.45;
-      white-space: pre-wrap;
+      line-height: 1.5;
       word-break: break-word;
+    }
+    .msg.user, .msg.tool, .msg.error {
+      white-space: pre-wrap;
     }
     .msg.user {
       background: var(--vscode-input-background);
@@ -125,6 +129,64 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     .msg.assistant {
       background: var(--vscode-editor-background);
       border: 1px solid var(--vscode-panel-border);
+      padding: 10px 12px;
+    }
+    .msg.assistant h2, .msg.assistant h3, .msg.assistant h4, .msg.assistant h5 {
+      margin: 10px 0 6px;
+      font-weight: 600;
+      color: var(--vscode-foreground);
+      border-bottom: 1px solid var(--vscode-panel-border);
+      padding-bottom: 3px;
+    }
+    .msg.assistant h2:first-child, .msg.assistant h3:first-child, .msg.assistant h4:first-child, .msg.assistant p:first-child {
+      margin-top: 0;
+    }
+    .msg.assistant p {
+      margin: 6px 0;
+    }
+    .msg.assistant ul, .msg.assistant ol {
+      margin: 4px 0 8px;
+      padding-left: 18px;
+    }
+    .msg.assistant li {
+      margin: 3px 0;
+    }
+    .msg.assistant code {
+      font-family: var(--vscode-editor-font-family);
+      font-size: 0.92em;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--vscode-textCodeBlock-background, rgba(127, 127, 127, 0.18));
+    }
+    .msg.assistant pre.md-pre {
+      margin: 8px 0;
+      padding: 8px 10px;
+      border-radius: 5px;
+      overflow-x: auto;
+      background: var(--vscode-textCodeBlock-background, rgba(127, 127, 127, 0.15));
+      border: 1px solid var(--vscode-panel-border);
+    }
+    .msg.assistant pre.md-pre code {
+      padding: 0;
+      background: transparent;
+    }
+    .msg.assistant blockquote {
+      margin: 6px 0;
+      padding: 4px 10px;
+      border-left: 3px solid var(--vscode-textLink-foreground);
+      opacity: 0.9;
+    }
+    .msg.assistant hr {
+      border: none;
+      border-top: 1px solid var(--vscode-panel-border);
+      margin: 10px 0;
+    }
+    .msg.assistant a {
+      color: var(--vscode-textLink-foreground);
+      text-decoration: none;
+    }
+    .msg.assistant a:hover {
+      text-decoration: underline;
     }
     .msg.tool {
       font-family: var(--vscode-editor-font-family);
@@ -227,7 +289,7 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
   <div class="composer">
     <textarea id="promptInput" placeholder="Ask your coding agent... (Enter to send, Shift+Enter for newline)"></textarea>
     <div class="composer-footer">
-      <span class="hint">Gemini Multi-Agent</span>
+      <span class="hint">TestAgent (Read-Only)</span>
       <div>
         <button id="stopBtn" class="danger" style="display:none;">Stop</button>
         <button id="sendBtn" class="primary">Send</button>
@@ -251,10 +313,16 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     const approvalDetails = document.getElementById('approvalDetails');
     let pendingApprovalId = null;
 
+    ${renderMarkdownToHtml.toString()}
+
     function appendMessage(kind, text) {
       const div = document.createElement('div');
       div.className = 'msg ' + kind;
-      div.textContent = text;
+      if (kind === 'assistant') {
+        div.innerHTML = renderMarkdownToHtml(text);
+      } else {
+        div.textContent = text;
+      }
       messagesEl.appendChild(div);
       messagesEl.scrollTop = messagesEl.scrollHeight;
     }
