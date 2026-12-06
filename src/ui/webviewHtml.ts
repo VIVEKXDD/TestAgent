@@ -281,9 +281,10 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
   </div>
 
   <div class="btn-row">
+    <button id="quickLastChangesBtn" title="One-click audit of uncommitted diff or last commit (populates Problems panel)">Audit Last Changes</button>
+    <button id="quickLocalScanBtn" title="Deterministic check with zero AI calls">Instant Scan (No AI)</button>
     <button id="quickTestsBtn">Run &amp; Report Tests</button>
     <button id="quickSlopBtn">AI Slop Audit</button>
-    <button id="quickLocalScanBtn" title="Deterministic check with zero AI calls">Instant Scan (No AI)</button>
     <button id="quickGitBtn">Git &amp; Diff Check</button>
     <button id="quickParallelBtn">Parallel Issue Audit</button>
   </div>
@@ -379,6 +380,11 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       vscode.postMessage({ type: 'newChat' });
     });
 
+    document.getElementById('quickLastChangesBtn').addEventListener('click', () => {
+      appendMessage('user', 'Audit Last Agent Changes (No AI)');
+      setBusy(true);
+      vscode.postMessage({ type: 'auditLastChanges' });
+    });
     document.getElementById('quickTestsBtn').addEventListener('click', () => {
       sendPrompt('Run audit_ai_slop, detect the test runner, run the test suite and diagnostic scripts (like typecheck/lint), and report all issues found in the codebase without modifying any files.');
     });

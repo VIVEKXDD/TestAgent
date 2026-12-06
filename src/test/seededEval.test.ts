@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { after, before, test } from 'node:test';
 import { auditWorkspaceForAiSlop } from '../tools/aiAuditTools.js';
 import { runGit } from '../tools/gitTools.js';
+import { toSarifReport } from '../tools/sarifExport.js';
 
 let tempRoot: string;
 
@@ -195,15 +196,103 @@ test('Diff-first mode suppresses pre-existing as-any/TODO noise, redacts secrets
   const secretFindings = diffReport.findings.filter((f) => f.category === 'secret_or_unsafe');
   assert.equal(secretFindings.length, 1);
   assert.ok(!secretFindings[0].message.includes(fakeAws));
-  // Lockfile churn + coverage gap + claim mismatch caught
+  // Lockfile churn + tests_not_updated + low-confidence claim mismatch caught
   assert.ok(diffReport.countsByCategory.scope_creep >= 1);
-  assert.ok(diffReport.countsByCategory.coverage_regression >= 1);
+  assert.ok(diffReport.countsByCategory.tests_not_updated >= 1);
   assert.ok(diffReport.countsByCategory.claim_mismatch >= 2);
+  const claimFinding = diffReport.findings.find((f) => f.category === 'claim_mismatch');
+  assert.equal(claimFinding?.confidence, 'low');
 
   // Opt-in full scan surfaces legacy.ts as-any & TODO
   const fullReport = await auditWorkspaceForAiSlop(repo, { scope: 'full' });
   assert.equal(fullReport.effectiveScope, 'full');
   assert.ok(fullReport.findings.some((f) => f.file === 'src/legacy.ts'));
+
+  // SARIF 2.1.0 export
+  const sarif = toSarifReport(diffReport);
+  assert.equal(sarif.version, '2.1.0');
+  assert.equal(sarif.runs[0].results.length, diffReport.findings.length);
+});
+
+test('Workspace protocols, @types type-only imports, Bun/Deno built-ins, Python src/ layout & AST, suppressions, and registry check', async () => {
+  const repo = path.join(tempRoot, 'edge-cases-and-suppressions');
+  await fs.mkdir(path.join(repo, 'packages', 'ui', 'src'), { recursive: true });
+  await fs.mkdir(path.join(repo, 'src', 'mypkg'), { recursive: true });
+  await fs.mkdir(path.join(repo, 'tests'), { recursive: true });
+
+  await fs.writeFile(
+    path.join(repo, 'package.json'),
+    JSON.stringify({
+      name: 'root-ws',
+      devDependencies: { '@types/lodash': '^4.17.0' },
+    }),
+    'utf8'
+  );
+  await fs.writeFile(
+    path.join(repo, 'packages', 'ui', 'package.json'),
+    JSON.stringify({
+      name: '@acme/ui',
+      dependencies: { '@acme/core': 'workspace:*' },
+    }),
+    'utf8'
+  );
+  await fs.writeFile(
+    path.join(repo, 'packages', 'ui', 'src', 'btn.ts'),
+    [
+      "import type { DebouncedFunc } from 'lodash';",
+      "import { coreFn } from '@acme/core';",
+      "import { test as bunTest } from 'bun:test';",
+      "import { badPkg } from 'totally-nonexistent-slop-pkg-12345';",
+      '// testagent-ignore swallowed_error',
+      'try { coreFn(); } catch (e) {}',
+      'export type { DebouncedFunc };',
+      'export { bunTest, badPkg };',
+    ].join('\n'),
+    'utf8'
+  );
+
+  await fs.writeFile(path.join(repo, 'requirements.txt'), 'httpx==0.27.0\n', 'utf8');
+  await fs.writeFile(path.join(repo, 'src', 'mypkg', '__init__.py'), '', 'utf8');
+  await fs.writeFile(path.join(repo, 'src', 'mypkg', 'utils.py'), 'def ok():\n    return 1\n', 'utf8');
+  await fs.writeFile(
+    path.join(repo, 'src', 'mypkg', 'app.py'),
+    [
+      'from .utils import ok',
+      'import mypkg',
+      'import httpx',
+      'def stub_fn():',
+      '    pass',
+    ].join('\n'),
+    'utf8'
+  );
+  await fs.writeFile(
+    path.join(repo, 'tests', 'test_mock.py'),
+    [
+      'def test_uses_mock_assert_called(mock_obj):',
+      '    mock_obj.assert_called_once()',
+    ].join('\n'),
+    'utf8'
+  );
+
+  // Suppress stub_placeholder via .testagentignore rule directive
+  await fs.writeFile(path.join(repo, '.testagentignore'), 'rule:stub_placeholder\n', 'utf8');
+
+  const report = await auditWorkspaceForAiSlop(repo, {
+    scope: 'full',
+    verifyRegistry: true,
+    registryFetchFn: async () => new Response(null, { status: 404 }),
+  });
+
+  // Inline suppression + .testagentignore rule suppression worked
+  assert.ok(report.suppressedCount >= 2, `Expected >=2 suppressed findings, got ${report.suppressedCount}`);
+  assert.equal(report.countsByCategory.swallowed_error, 0);
+  assert.equal(report.countsByCategory.stub_placeholder, 0);
+  assert.equal(report.countsByCategory.vacuous_test, 0);
+
+  // Only totally-nonexistent-slop-pkg-12345 should trigger, with 404 registry note
+  assert.equal(report.countsByCategory.hallucinated_dependency, 1);
+  assert.match(report.findings[0].message, /totally-nonexistent-slop-pkg-12345/);
+  assert.match(report.findings[0].message, /does NOT exist on npm/);
 });
 
 test('Self-audit on this TestAgent repository produces zero hallucinated dependency or vacuous test false positives', async () => {

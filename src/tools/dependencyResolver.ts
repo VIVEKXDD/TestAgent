@@ -6,7 +6,25 @@ export const NODE_BUILTINS = new Set<string>([
   ...builtinModules,
   ...builtinModules.map((m) => (m.startsWith('node:') ? m.slice(5) : `node:${m}`)),
   'vscode',
+  'bun',
+  'bun:test',
+  'bun:sqlite',
+  'bun:ffi',
 ]);
+
+export function isRuntimeBuiltinSpecifier(specifier: string): boolean {
+  if (NODE_BUILTINS.has(specifier) || NODE_BUILTINS.has(extractPackageRoot(specifier))) {
+    return true;
+  }
+  return (
+    specifier.startsWith('node:') ||
+    specifier.startsWith('bun:') ||
+    specifier.startsWith('deno:') ||
+    specifier.startsWith('jsr:') ||
+    specifier.startsWith('npm:') ||
+    specifier.startsWith('https://deno.land/')
+  );
+}
 
 export const PYTHON_STDLIB = new Set([
   'abc', 'argparse', 'asyncio', 'base64', 'bisect', 'collections', 'concurrent',
@@ -193,9 +211,13 @@ export async function loadDeclaredPythonManifests(
       deps.add(normalizePyName(path.basename(rel, '.py')));
       const segments = rel.split('/');
       for (const seg of segments.slice(0, -1)) {
-        if (seg) {
+        if (seg && seg !== 'src' && seg !== 'lib') {
           deps.add(normalizePyName(seg));
         }
+      }
+      // Support src/<package>/... layout and namespace packages
+      if (segments[0] === 'src' && segments.length >= 3) {
+        deps.add(normalizePyName(segments[1]));
       }
     }
   }
@@ -299,4 +321,31 @@ export function isPythonModuleDeclared(mod: string, declaredDeps: Set<string>): 
     return true;
   }
   return false;
+}
+
+export async function checkPackageExistsInRegistry(
+  ecosystem: 'npm' | 'pypi',
+  pkgName: string,
+  fetchFn: typeof fetch = fetch
+): Promise<boolean | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3000);
+  try {
+    const url =
+      ecosystem === 'npm'
+        ? `https://registry.npmjs.org/${encodeURIComponent(pkgName)}`
+        : `https://pypi.org/pypi/${encodeURIComponent(pkgName)}/json`;
+    const res = await fetchFn(url, { method: 'HEAD', signal: controller.signal });
+    if (res.status === 404) {
+      return false;
+    }
+    if (res.ok) {
+      return true;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }

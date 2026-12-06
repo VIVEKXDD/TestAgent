@@ -2,9 +2,11 @@ import * as vscode from 'vscode';
 import { promptAndSaveApiKey, selectProviderCommand, SidebarProvider } from './ui/sidebarProvider.js';
 
 export function activate(context: vscode.ExtensionContext): void {
-  const sidebarProvider = new SidebarProvider(context);
+  const diagnostics = vscode.languages.createDiagnosticCollection('testagent');
+  const sidebarProvider = new SidebarProvider(context, diagnostics);
 
   context.subscriptions.push(
+    diagnostics,
     vscode.window.registerWebviewViewProvider(SidebarProvider.viewId, sidebarProvider, {
       webviewOptions: { retainContextWhenHidden: true },
     }),
@@ -27,6 +29,15 @@ export function activate(context: vscode.ExtensionContext): void {
       await sidebarProvider.triggerPrompt(
         'Detect the test runner, run the test suite, inspect any failures, and report all issues found in the codebase without modifying any files.'
       );
+    }),
+    vscode.commands.registerCommand('multiAgentCoder.auditLastChanges', async () => {
+      await sidebarProvider.auditLastAgentChanges();
+    }),
+    vscode.commands.registerCommand('multiAgentCoder.exportSarif', async () => {
+      await sidebarProvider.exportLastAuditAsSarif();
+    }),
+    vscode.commands.registerCommand('multiAgentCoder.clearDiagnostics', () => {
+      diagnostics.clear();
     }),
     vscode.commands.registerCommand('multiAgentCoder.gitSummary', async () => {
       await sidebarProvider.triggerPrompt(

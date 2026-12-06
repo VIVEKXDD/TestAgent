@@ -3,6 +3,7 @@ import * as ts from 'typescript';
 export interface JsImportRef {
   specifier: string;
   line: number;
+  isTypeOnly: boolean;
 }
 
 export interface JsTestCaseInfo {
@@ -137,6 +138,7 @@ export function analyzeJsTsWithAst(
       imports.push({
         specifier: node.moduleSpecifier.text,
         line: getLine(sf, node.getStart(sf)),
+        isTypeOnly: Boolean(node.importClause?.isTypeOnly),
       });
     } else if (ts.isCallExpression(node)) {
       const expr = node.expression;
@@ -151,6 +153,7 @@ export function analyzeJsTsWithAst(
         imports.push({
           specifier: arg0.text,
           line: getLine(sf, node.getStart(sf)),
+          isTypeOnly: false,
         });
       }
 

@@ -1,15 +1,22 @@
 # TestAgent (BYOK & Local Open-Source VS Code Extension)
 
-A read-only VS Code extension that runs your test suite, diagnoses failures, and reports all existing issues in your codebase **without modifying or editing any files**.
+A read-only VS Code extension that audits AI-generated code, runs your test suite, and publishes findings directly to the **Problems panel** and sidebar **without modifying or editing any files**.
 
-Users can **Bring Your Own Key (BYOK)** (Google Gemini or any OpenAI-compatible API) or fall back to a **local open-source model** via Ollama / LM Studio with zero API keys and zero rate limits.
+Users can run **Instant Scan / Audit Last Changes** with **zero AI calls**, **Bring Your Own Key (BYOK)** (Google Gemini or any OpenAI-compatible API), or fall back to a **local open-source model** via Ollama / LM Studio.
 
 ## Capabilities
 
-- **Run Tests & Diagnose Failures** (`detect_test_runner`, `run_tests`, `run_command`): Auto-detects `npm test`, `vitest`, `jest`, `pytest`, `cargo test`, and `go test`, executes tests after approval, and extracts failure highlights.
-- **Read-Only Codebase Inspection** (`list_files`, `read_file`, `search_text`): Inspects failing tests and source files safely inside the open workspace to pinpoint root causes and line numbers.
-- **Read-Only Git Inspection** (`git_status`, `git_diff`, `git_log`): Reviews uncommitted changes and recent commits alongside test results.
-- **Parallel Audit Subagents** (`spawn_subagents`): Spawns read-only subagents concurrently to audit multiple modules or test failures in parallel.
+- **One-Click "Audit Last Changes" & Problems Panel Diagnostics:** Audits uncommitted changes (or `HEAD~1..HEAD`) deterministically, highlights issues in the VS Code Problems panel, and exports **SARIF 2.1.0** reports (`TestAgent: Export Last Audit as SARIF`).
+- **AST-Powered AI-Code Detectors (`audit_ai_slop`):**
+  - Uses the **TypeScript Compiler API** for JS/TS and Python's built-in **`ast` module** (when Python is available, with regex fallback) to detect test tampering across JS/TS/Python/Go/Rust, vacuous tests, hallucinated dependencies (with monorepo, `workspace:*`, `@types/*`, Vite/jsconfig alias, and Python import-name awareness), stubs, swallowed errors, redacted secrets, lockfile/whitespace scope creep, `tests_not_updated`, and low-confidence claim-vs-diff heuristics.
+- **Suppression & Baselines:**
+  - Create a `.testagentignore` file in your repo root (supports path prefixes and `rule:<category>` entries).
+  - Add inline `// testagent-ignore <rule>` or `# testagent-ignore <rule>` comments.
+  - Configure `multiAgentCoder.disabledRules` in VS Code Settings.
+- **Run Tests & Diagnose Failures** (`detect_test_runner`, `run_tests`, `run_command`): Auto-detects npm/vitest/jest, pytest, cargo, go, Maven, Gradle, .NET, Ruby, PHP, and monorepos.
+- **Security Architecture & Prompt-Injection Warnings:**
+  - Read-only toolset (no file-edit or commit tools exposed to TestAgent) plus explicit human approval for `run_command` (never auto-approved by file contents).
+  - Includes pattern-based prompt-injection **detection and warning** on inspected files and test output (a helpful signal alongside the architectural read-only and approval boundaries).
 
 ## AI Providers (BYOK + Local Fallback)
 
@@ -22,20 +29,14 @@ Users can **Bring Your Own Key (BYOK)** (Google Gemini or any OpenAI-compatible 
 
 1. Open `c:\Users\vivek\Desktop\Agents` in VS Code.
 2. Press **`F5`** (uses `.vscode/launch.json`) to launch an Extension Development Host window.
-3. Open your target project folder in that new window.
-4. Click the **TestAgent** icon in the left Activity Bar.
-5. Either click **API Key** to paste your own key, or start Ollama locally (`ollama run qwen2.5-coder:7b`).
+3. Open your target project folder, click **TestAgent** in the left Activity Bar, and try **Audit Last Changes** or **Instant Scan (No AI)**.
 
 ## Packaging for Sharing (`.vsix`)
-
-To share or install the extension in VS Code without running from source:
 
 ```bash
 npm run compile
 npx @vscode/vsce package
 ```
-
-Then install the generated `.vsix` file in VS Code via **Extensions -> `...` -> Install from VSIX...**.
 
 ## Development & Tests
 

@@ -1,9 +1,13 @@
 import * as crypto from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { CodingOrchestrator } from '../agents/orchestrator.js';
 import { resolveProvider, type ProviderMode } from '../llm/providerFactory.js';
-import { auditWorkspaceForAiSlop } from '../tools/aiAuditTools.js';
+import { auditWorkspaceForAiSlop, type AuditReport } from '../tools/aiAuditTools.js';
 import { detectTestCommand } from '../tools/commandTools.js';
+import { runGit } from '../tools/gitTools.js';
+import { toSarifReport } from '../tools/sarifExport.js';
 import type { ApprovalRequest } from '../tools/types.js';
 import { getWebviewHtml } from './webviewHtml.js';
 
@@ -18,8 +22,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   private orchestratorKey?: string;
   private activeAbort?: AbortController;
   private pendingApprovals = new Map<string, (approved: boolean) => void>();
+  private lastAuditReport?: AuditReport;
 
-  constructor(private readonly context: vscode.ExtensionContext) {}
+  constructor(
+    private readonly context: vscode.ExtensionContext,
+    private readonly diagnostics: vscode.DiagnosticCollection
+  ) {}
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.view = webviewView;
@@ -71,7 +79,10 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           await this.handleUserPrompt(String(msg.text ?? ''));
           break;
         case 'runLocalScan':
-          await this.handleDeterministicLocalScan();
+          await this.handleDeterministicLocalScan('auto');
+          break;
+        case 'auditLastChanges':
+          await this.auditLastAgentChanges();
           break;
       }
     });
@@ -104,6 +115,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       openAiModel: cfg.get<string>('openAiModel') || 'gpt-4o-mini',
       maxParallelSubagents: cfg.get<number>('maxParallelSubagents', 4),
       autoApproveTests: cfg.get<boolean>('autoApproveTests', false),
+      disabledRules: cfg.get<string[]>('disabledRules', []),
     };
   }
 
@@ -169,7 +181,85 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     });
   }
 
-  private async handleDeterministicLocalScan(): Promise<void> {
+  private publishDiagnostics(rootDir: string, report: AuditReport): void {
+    this.diagnostics.clear();
+    const grouped = new Map<string, vscode.Diagnostic[]>();
+
+    for (const f of report.findings) {
+      if (f.file.startsWith('(')) {
+        continue;
+      }
+      const absPath = path.resolve(rootDir, f.file);
+      const lineIdx = Math.max(0, (f.line ?? 1) - 1);
+      const range = new vscode.Range(lineIdx, 0, lineIdx, 120);
+      const severity =
+        f.severity === 'high'
+          ? vscode.DiagnosticSeverity.Error
+          : f.severity === 'medium'
+            ? vscode.DiagnosticSeverity.Warning
+            : vscode.DiagnosticSeverity.Information;
+      const diag = new vscode.Diagnostic(range, `[${f.category}] ${f.message}`, severity);
+      diag.source = 'TestAgent';
+
+      const list = grouped.get(absPath) ?? [];
+      list.push(diag);
+      grouped.set(absPath, list);
+    }
+
+    for (const [absPath, diags] of grouped.entries()) {
+      this.diagnostics.set(vscode.Uri.file(absPath), diags);
+    }
+  }
+
+  async auditLastAgentChanges(): Promise<void> {
+    await vscode.commands.executeCommand('multiAgentCoder.sidebar.focus');
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder) {
+      await this.view?.webview.postMessage({
+        type: 'error',
+        message: 'Open a project folder in VS Code first so TestAgent has a workspace.',
+      });
+      return;
+    }
+
+    const status = await runGit(['status', '--porcelain=v1'], folder.uri.fsPath);
+    const hasUncommitted = status.ok && status.stdout.trim().length > 0;
+    const diffBase = hasUncommitted ? undefined : 'HEAD~1';
+    await this.handleDeterministicLocalScan('diff', diffBase);
+  }
+
+  async exportLastAuditAsSarif(): Promise<void> {
+    if (!this.lastAuditReport) {
+      const folder = vscode.workspace.workspaceFolders?.[0];
+      if (!folder) {
+        vscode.window.showWarningMessage('Open a workspace folder first to export a SARIF report.');
+        return;
+      }
+      const cfg = this.getConfig();
+      this.lastAuditReport = await auditWorkspaceForAiSlop(folder.uri.fsPath, {
+        disabledRules: cfg.disabledRules,
+      });
+    }
+
+    const folderUri = vscode.workspace.workspaceFolders?.[0]?.uri;
+    const targetUri = await vscode.window.showSaveDialog({
+      defaultUri: folderUri ? vscode.Uri.joinPath(folderUri, 'testagent-report.sarif.json') : undefined,
+      filters: { 'SARIF JSON': ['sarif.json', 'json'] },
+      title: 'Export TestAgent Audit as SARIF 2.1.0',
+    });
+    if (!targetUri) {
+      return;
+    }
+
+    const sarif = toSarifReport(this.lastAuditReport);
+    await fs.writeFile(targetUri.fsPath, JSON.stringify(sarif, null, 2), 'utf8');
+    vscode.window.showInformationMessage(`Saved SARIF report to ${targetUri.fsPath}`);
+  }
+
+  private async handleDeterministicLocalScan(
+    scope: 'auto' | 'diff' | 'full' = 'auto',
+    diffBase?: string
+  ): Promise<void> {
     const folder = vscode.workspace.workspaceFolders?.[0];
     if (!folder) {
       await this.view?.webview.postMessage({
@@ -181,13 +271,21 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 
     await this.view?.webview.postMessage({ type: 'status', message: 'Running instant local audit (no AI)...' });
     try {
+      const cfg = this.getConfig();
       const [runner, audit] = await Promise.all([
         detectTestCommand(folder.uri.fsPath),
-        auditWorkspaceForAiSlop(folder.uri.fsPath),
+        auditWorkspaceForAiSlop(folder.uri.fsPath, {
+          scope,
+          diffBase,
+          disabledRules: cfg.disabledRules,
+        }),
       ]);
 
+      this.lastAuditReport = audit;
+      this.publishDiagnostics(folder.uri.fsPath, audit);
+
       const lines: string[] = [
-        `### Instant Local Audit Report (Zero-AI Scan — scope: \`${audit.effectiveScope}\`)`,
+        `### Instant Local Audit Report (Zero-AI Scan — scope: \`${audit.effectiveScope}\`${diffBase ? `, base: \`${diffBase}\`` : ''})`,
         '',
         `- **Detected Test Runner:** ${runner.detected ? `\`${runner.command}\` (${runner.framework})` : 'None detected'}`,
       ];
@@ -195,7 +293,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         lines.push(`- **Diagnostic Scripts:** ${runner.diagnosticScripts.map((s) => `\`${s}\``).join(', ')}`);
       }
       lines.push(`- **Source Files Scanned:** ${audit.scannedFiles}`);
-      lines.push(`- **Total Issues Flagged:** ${audit.totalFindings}`);
+      lines.push(`- **Total Issues Flagged:** ${audit.totalFindings} (published to Problems panel${audit.suppressedCount ? `, ${audit.suppressedCount} suppressed` : ''})`);
       lines.push('');
 
       if (audit.findings.length === 0) {
@@ -204,7 +302,8 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         lines.push('#### Issues Found');
         for (const f of audit.findings.slice(0, 40)) {
           const loc = f.line ? `${f.file}:${f.line}` : f.file;
-          lines.push(`- **[${f.severity.toUpperCase()} / ${f.category}]** \`${loc}\`: ${f.message}`);
+          const conf = f.confidence === 'low' ? ' *(low-confidence)*' : '';
+          lines.push(`- **[${f.severity.toUpperCase()} / ${f.category}]** \`${loc}\`: ${f.message}${conf}`);
         }
         if (audit.findings.length > 40) {
           lines.push(`- ...and ${audit.findings.length - 40} more findings.`);
