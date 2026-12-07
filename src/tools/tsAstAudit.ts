@@ -61,8 +61,10 @@ function containsAssertion(node: ts.Node, assertionHelpers: Set<string>): boolea
       const name = getCallName(n.expression);
       if (
         name &&
-        (name.startsWith('expect') ||
-          name.startsWith('assert') ||
+        (name === 'expect' ||
+          name.startsWith('expect.') ||
+          name === 'assert' ||
+          name.startsWith('assert.') ||
           name.includes('.assertions') ||
           name.includes('.toHaveBeenCalled') ||
           assertionHelpers.has(name))

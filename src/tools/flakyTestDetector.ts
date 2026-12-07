@@ -134,7 +134,7 @@ export async function scanTestFlakinessSmells(
     try {
       const rel = toWorkspaceRelative(rootDir, abs);
       const content = await fs.readFile(abs, 'utf8');
-      const hasFakeTimers = /\b(?:useFakeTimers|freeze_time|freezegun|seed)\b/i.test(content);
+      const hasFakeTimers = /\b(?:useFakeTimers|mock\.timers|freeze_time|freezegun|seed)\b/i.test(content);
       const lines = content.split(/\r?\n/);
 
       for (let i = 0; i < lines.length; i++) {
@@ -149,7 +149,8 @@ export async function scanTestFlakinessSmells(
             file: rel,
             line: i + 1,
             kind: 'timing_dependent',
-            message: 'Real timer/sleep in test can cause timing-dependent flakiness.',
+            message:
+              'Real timer/sleep in test can cause timing-dependent flakiness. Use deterministic synchronization (fake timers, promises, or polling) instead of fixed waits.',
             snippet: trimmed.slice(0, 120),
           });
         }

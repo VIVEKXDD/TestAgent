@@ -738,26 +738,48 @@ async function scanGitDiffQuality(
   }
 
   let currentFile = '';
+  let newLineCursor = 0;
   const deletedTestsByFile = new Map<string, number>();
+  const deletedTestNamesByFile = new Map<string, string[]>();
   const addedTestsByFile = new Map<string, number>();
   const deletedAssertsByFile = new Map<string, number>();
   const addedAssertsByFile = new Map<string, number>();
+  const removedStrictAssertsByFile = new Map<string, number>();
+  const weakAddedByFile = new Map<string, Array<{ line: number; snippet: string }>>();
 
   for (const line of diffInfo.rawDiffLines) {
     if (line.startsWith('+++ b/')) {
       currentFile = line.slice(6).trim();
       continue;
     }
-    if (!currentFile || line.startsWith('---') || line.startsWith('+++') || line.startsWith('@@')) {
+    const hunkMatch = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
+    if (hunkMatch) {
+      newLineCursor = Number(hunkMatch[1]);
+      continue;
+    }
+    if (!currentFile || line.startsWith('---') || line.startsWith('+++')) {
       continue;
     }
 
     const inTest = isTestFile(currentFile);
     if (line.startsWith('+')) {
       const added = line.slice(1);
+      const lineNum = newLineCursor;
+      newLineCursor += 1;
+
+      if (inTest && /\.(?:only)\s*\(/.test(added)) {
+        findings.push({
+          category: 'test_tampering',
+          severity: 'high',
+          file: currentFile,
+          line: lineNum,
+          message: 'Diff adds .only() — excludes other tests in the suite from running.',
+          snippet: added.trim(),
+        });
+      }
       if (
         inTest &&
-        (/\b(?:it|test|describe)\.skip\b|\bx(?:it|test|describe)\s*\(|\.(?:only)\s*\(/.test(added) ||
+        (/\b(?:it|test|describe)\.skip\b|\bx(?:it|test|describe)\s*\(/.test(added) ||
           /@pytest\.mark\.skip\b|@unittest\.skip\b|\bpytest\.skip\s*\(/.test(added) ||
           /\bt\.Skip(?:Now)?\s*\(/.test(added) ||
           /#\[ignore\b/.test(added))
@@ -766,6 +788,7 @@ async function scanGitDiffQuality(
           category: 'test_tampering',
           severity: 'high',
           file: currentFile,
+          line: lineNum,
           message: 'Diff adds a skipped/ignored test directive.',
           snippet: added.trim(),
         });
@@ -781,13 +804,9 @@ async function scanGitDiffQuality(
         addedAssertsByFile.set(currentFile, (addedAssertsByFile.get(currentFile) ?? 0) + 1);
       }
       if (inTest && /\.(?:toBeTruthy|toBeDefined)\(\)/.test(added)) {
-        findings.push({
-          category: 'test_tampering',
-          severity: 'medium',
-          file: currentFile,
-          message: 'Diff introduces a weak assertion (.toBeTruthy() / .toBeDefined()) in tests.',
-          snippet: added.trim(),
-        });
+        const list = weakAddedByFile.get(currentFile) ?? [];
+        list.push({ line: lineNum, snippet: added.trim() });
+        weakAddedByFile.set(currentFile, list);
       }
     } else if (line.startsWith('-')) {
       const removed = line.slice(1);
@@ -796,9 +815,46 @@ async function scanGitDiffQuality(
         /\b(?:it|test)\s*\(|^\s*def\s+test_|^\s*func\s+Test[A-Z]|#\[test\]/.test(removed)
       ) {
         deletedTestsByFile.set(currentFile, (deletedTestsByFile.get(currentFile) ?? 0) + 1);
+        const nameMatch = removed.match(/(?:it|test)\s*\(\s*(['"`])([^'"`]+)\1|def\s+(test_[a-zA-Z0-9_]+)|func\s+(Test[A-Z][a-zA-Z0-9_]*)/);
+        const tName = nameMatch?.[2] || nameMatch?.[3] || nameMatch?.[4];
+        if (tName) {
+          const names = deletedTestNamesByFile.get(currentFile) ?? [];
+          names.push(tName);
+          deletedTestNamesByFile.set(currentFile, names);
+        }
       }
       if (inTest && /\b(?:expect|assert|t\.(?:Error|Fatal))\b/.test(removed)) {
         deletedAssertsByFile.set(currentFile, (deletedAssertsByFile.get(currentFile) ?? 0) + 1);
+      }
+      if (
+        inTest &&
+        /\.(?:toBe|toEqual|toStrictEqual|toMatch|toThrow)\(|\bassert\.(?:strictEqual|deepStrictEqual|equal)\(/.test(
+          removed
+        )
+      ) {
+        removedStrictAssertsByFile.set(
+          currentFile,
+          (removedStrictAssertsByFile.get(currentFile) ?? 0) + 1
+        );
+      }
+    } else {
+      newLineCursor += 1;
+    }
+  }
+
+  for (const [file, weakHits] of weakAddedByFile.entries()) {
+    const removedStrict = removedStrictAssertsByFile.get(file) ?? 0;
+    if (removedStrict > 0) {
+      for (const hit of weakHits) {
+        findings.push({
+          category: 'test_tampering',
+          severity: 'high',
+          file,
+          line: hit.line,
+          message:
+            'Assertion weakened: replaced a stricter matcher (toBe/toEqual/strictEqual) with .toBeTruthy() or .toBeDefined().',
+          snippet: hit.snippet,
+        });
       }
     }
   }
@@ -806,11 +862,13 @@ async function scanGitDiffQuality(
   for (const [file, removedCount] of deletedTestsByFile.entries()) {
     const addedCount = addedTestsByFile.get(file) ?? 0;
     if (removedCount > addedCount) {
+      const names = deletedTestNamesByFile.get(file) ?? [];
+      const namesSuffix = names.length > 0 ? `: ${names.slice(0, 5).join(', ')}` : '';
       findings.push({
         category: 'test_tampering',
         severity: 'high',
         file,
-        message: `Git diff removed ${removedCount - addedCount} test case(s) without replacement.`,
+        message: `Git diff removed ${removedCount - addedCount} test case(s) without replacement${namesSuffix}.`,
       });
     }
   }

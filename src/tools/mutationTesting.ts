@@ -13,6 +13,8 @@ export interface MutantFinding {
   mutatorName: string;
   replacement?: string;
   status: 'Survived' | 'NoCoverage';
+  potentiallyEquivalent?: boolean;
+  equivalenceNote?: string;
 }
 
 export interface MutationTestReport {
@@ -145,6 +147,17 @@ interface StrykerReportJson {
   >;
 }
 
+function checkEquivalentMutantPattern(mutatorName: string, replacement?: string): string | undefined {
+  const rep = replacement ?? '';
+  if (
+    /!\s*\([^)]*(?:<=|>=|<|>)\s*[^)]*\)/.test(rep) ||
+    (/BooleanLiteral|LogicalOperator|EqualityOperator/i.test(mutatorName) && /^!\(/.test(rep.trim()))
+  ) {
+    return 'Possible equivalent mutant (relational negation — check NaN/edge cases rather than assuming a missing test).';
+  }
+  return undefined;
+}
+
 export function parseStrykerJsonReport(jsonText: string, rootDir: string): {
   mutationScorePercent: number | null;
   killedCount: number;
@@ -174,12 +187,14 @@ export function parseStrykerJsonReport(jsonText: string, rootDir: string): {
       } else if (status === 'Survived' || status === 'NoCoverage') {
         if (status === 'Survived') survivedCount += 1;
         else noCoverageCount += 1;
+        const eqNote = status === 'Survived' ? checkEquivalentMutantPattern(m.mutatorName || '', m.replacement) : undefined;
         survivedMutants.push({
           file,
           line: m.location?.start?.line ?? 1,
           mutatorName: m.mutatorName || 'Mutation',
           replacement: m.replacement,
           status,
+          ...(eqNote ? { potentiallyEquivalent: true, equivalenceNote: eqNote } : {}),
         });
       }
     }
@@ -249,6 +264,10 @@ async function copyDirForIsolatedMutation(srcDir: string, destDir: string): Prom
   const entries = await fs.readdir(srcDir, { withFileTypes: true });
   for (const entry of entries) {
     if (['.git', 'node_modules', 'dist', 'out', 'out-test', '.venv', 'venv', '__pycache__'].includes(entry.name)) {
+      continue;
+    }
+    if (entry.isSymbolicLink()) {
+      // Never follow or copy symlinks out of the workspace into the mutation sandbox
       continue;
     }
     const srcPath = path.join(srcDir, entry.name);
@@ -362,6 +381,11 @@ export async function runDiffScopedMutationTest(options: {
         targetFiles,
         command: engine.command,
         ...parsed,
+        ...(parsed.survivedCount > 0
+          ? {
+              note: 'Surviving mutants show assertions did not constrain those mutations (verify for equivalent mutants; does not prove a specific runtime bug by itself).',
+            }
+          : {}),
       };
     } catch {
       // Try next path
