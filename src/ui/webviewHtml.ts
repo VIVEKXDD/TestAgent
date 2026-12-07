@@ -118,33 +118,91 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     }
     .score-banner {
       display: none;
-      padding: 6px 10px;
-      border-bottom: 1px solid var(--vscode-panel-border);
+      margin: 6px 10px 2px;
+      padding: 8px 10px;
+      border: 1px solid var(--vscode-panel-border);
+      border-radius: 6px;
       background: var(--vscode-editorWidget-background);
       font-size: 11px;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .score-banner.visible { display: flex; }
+    .score-top {
+      display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      flex-wrap: nowrap;
     }
-    .score-banner.visible { display: flex; }
+    .score-metrics {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+    .score-main {
+      font-size: 12px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .score-sub {
+      font-size: 10px;
+      opacity: 0.72;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
     .score-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
       font-weight: 600;
       padding: 2px 8px;
-      border-radius: 10px;
-      font-size: 11px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      white-space: nowrap;
+      flex-shrink: 0;
+      letter-spacing: 0.01em;
+    }
+    .pill-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      flex-shrink: 0;
     }
     .score-pill.good {
-      background: rgba(46, 160, 67, 0.22);
-      color: var(--vscode-testing-iconPassed);
+      background: rgba(63, 185, 80, 0.14);
+      border: 1px solid rgba(63, 185, 80, 0.38);
+      color: #56d364;
     }
     .score-pill.warn {
-      background: rgba(210, 153, 34, 0.24);
-      color: var(--vscode-editorWarning-foreground);
+      background: rgba(210, 153, 34, 0.15);
+      border: 1px solid rgba(210, 153, 34, 0.42);
+      color: #e3b341;
     }
     .score-pill.bad {
-      background: rgba(248, 81, 73, 0.22);
-      color: var(--vscode-testing-iconFailed);
+      background: rgba(248, 81, 73, 0.12);
+      border: 1px solid rgba(255, 123, 114, 0.36);
+      color: #ff8b82;
     }
+    .score-bar-track {
+      width: 100%;
+      height: 4px;
+      border-radius: 999px;
+      background: rgba(127, 127, 127, 0.2);
+      overflow: hidden;
+    }
+    .score-bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      transition: width 0.3s ease;
+    }
+    .score-bar-fill.good { background: linear-gradient(90deg, #2ea043, #56d364); }
+    .score-bar-fill.warn { background: linear-gradient(90deg, #d29922, #e3b341); }
+    .score-bar-fill.bad { background: linear-gradient(90deg, #f85149, #ff8b82); }
     .messages {
       flex: 1;
       overflow-y: auto;
@@ -381,8 +439,16 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
   </div>
 
   <div id="scoreBanner" class="score-banner">
-    <span id="scoreText">Sloppiness: --/10</span>
-    <span id="scorePill" class="score-pill good">--</span>
+    <div class="score-top">
+      <div class="score-metrics">
+        <span class="score-main">Sloppiness <span id="scoreNum">--</span>/10</span>
+        <span class="score-sub" id="cleanText">Cleanliness --/10</span>
+      </div>
+      <span id="scorePill" class="score-pill good"><span class="pill-dot"></span><span id="scorePillLabel">--</span></span>
+    </div>
+    <div class="score-bar-track">
+      <div id="scoreBarFill" class="score-bar-fill good"></div>
+    </div>
   </div>
 
   <div id="subagentsPanel" class="subagents">
@@ -425,8 +491,11 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     const statusText = document.getElementById('statusText');
     const providerSelect = document.getElementById('providerSelect');
     const scoreBanner = document.getElementById('scoreBanner');
-    const scoreText = document.getElementById('scoreText');
+    const scoreNum = document.getElementById('scoreNum');
+    const cleanText = document.getElementById('cleanText');
     const scorePill = document.getElementById('scorePill');
+    const scorePillLabel = document.getElementById('scorePillLabel');
+    const scoreBarFill = document.getElementById('scoreBarFill');
     const subagentsPanel = document.getElementById('subagentsPanel');
     const subagentsList = document.getElementById('subagentsList');
     const approvalCard = document.getElementById('approvalCard');
@@ -635,9 +704,13 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       } else if (msg.type === 'score_update' && msg.rating) {
         const s = Number(msg.rating.score || 0);
         const clean = Number(msg.rating.cleanlinessScore != null ? msg.rating.cleanlinessScore : (10 - s));
-        scoreText.textContent = 'Sloppiness: ' + s.toFixed(1) + '/10 | Cleanliness: ' + clean.toFixed(1) + '/10';
-        scorePill.textContent = msg.rating.label || 'Rated';
-        scorePill.className = 'score-pill ' + (s < 2.5 ? 'good' : (s < 5.0 ? 'warn' : 'bad'));
+        const tier = s < 2.5 ? 'good' : (s < 5.0 ? 'warn' : 'bad');
+        scoreNum.textContent = s.toFixed(1);
+        cleanText.textContent = 'Cleanliness ' + clean.toFixed(1) + '/10';
+        scorePillLabel.textContent = msg.rating.label || 'Rated';
+        scorePill.className = 'score-pill ' + tier;
+        scoreBarFill.className = 'score-bar-fill ' + tier;
+        scoreBarFill.style.width = Math.min(100, Math.max(4, s * 10)) + '%';
         scoreBanner.classList.add('visible');
       } else if (msg.type === 'subagent_update') {
         subagentsPanel.classList.add('visible');
