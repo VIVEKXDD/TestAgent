@@ -345,7 +345,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       const lines: string[] = [
         `### Instant Local Audit Report (Zero-AI Scan — scope: \`${audit.effectiveScope}\`${diffBase ? `, base: \`${diffBase}\`` : ''})`,
         '',
-        `- **Sloppiness Score:** \`${audit.sloppiness.score.toFixed(1)} / 10\` (**${audit.sloppiness.label}**) — \`${audit.sloppiness.meter}\``,
+        `- **Sloppiness Score:** \`${audit.sloppiness.score.toFixed(1)} / 10\` (**${audit.sloppiness.label}**)`,
         `- **Code Cleanliness:** \`${audit.sloppiness.cleanlinessScore.toFixed(1)} / 10\``,
         `- **Detected Test Runner:** ${runner.detected ? `\`${runner.command}\` (${runner.framework})` : 'None detected'}`,
       ];
