@@ -1,5 +1,5 @@
 /**
- * Self-contained, XSS-safe Markdown-to-HTML renderer.
+ * Self-contained, XSS-safe Markdown-to-HTML renderer with clickable workspace file:line links.
  * All helpers live inside `renderMarkdownToHtml` so it can be both unit-tested in Node
  * and serialized directly into the VS Code webview script without code duplication.
  */
@@ -12,22 +12,87 @@ export function renderMarkdownToHtml(markdown: string): string {
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
 
+  const FILE_EXT_RE =
+    /^(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|cs|rb|php|json|ya?ml|toml|ini|md|txt|html|css|scss|sql|sh|xml|gradle|csproj|sln)$/i;
+
+  const makeFileLink = (
+    labelHtml: string,
+    filePath: string,
+    startLine?: string,
+    endLine?: string
+  ): string => {
+    const cleanFile = filePath.replace(/\\/g, '/');
+    const title = startLine
+      ? `Open ${cleanFile} at line ${startLine}`
+      : `Open ${cleanFile}`;
+    return (
+      `<a href="#" class="file-link" data-file="${escapeHtml(cleanFile)}"` +
+      (startLine ? ` data-line="${escapeHtml(startLine)}"` : '') +
+      (endLine ? ` data-end-line="${escapeHtml(endLine)}"` : '') +
+      ` title="${escapeHtml(title)}">${labelHtml}</a>`
+    );
+  };
+
   const formatInline = (raw: string): string => {
-    const codeTokens: string[] = [];
-    let escaped = escapeHtml(raw).replace(/`([^`\n]+)`/g, (_m, code: string) => {
-      const idx = codeTokens.length;
-      codeTokens.push(`<code>${code}</code>`);
-      return `\u0000CODE${idx}\u0000`;
+    const tokens: string[] = [];
+    const stash = (html: string): string => {
+      const idx = tokens.length;
+      tokens.push(html);
+      return `\u0000TOK${idx}\u0000`;
+    };
+
+    let text = escapeHtml(raw).replace(/`([^`\n]+)`/g, (_m, code: string) => {
+      const fileMatch = code.match(
+        /^([a-zA-Z0-9_./\\()\[\]-]+\.([a-zA-Z0-9]{1,8}))(?::(\d+)(?:-(\d+))?|#L(\d+)(?:-L?(\d+))?)?$/
+      );
+      if (fileMatch && FILE_EXT_RE.test(fileMatch[2]) && !code.includes('://')) {
+        const startLine = fileMatch[3] || fileMatch[5];
+        const endLine = fileMatch[4] || fileMatch[6];
+        return stash(makeFileLink(`<code>${code}</code>`, fileMatch[1], startLine, endLine));
+      }
+      return stash(`<code>${code}</code>`);
     });
 
-    escaped = escaped.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, url: string) => {
-      return `<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, label: string, url: string) => {
+      return stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
     });
 
-    escaped = escaped.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-    escaped = escaped.replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+    text = text.replace(/\[([^\]]+)\]\((file:\/\/\/?[^\s)]+)\)/g, (_m, label: string, rawUrl: string) => {
+      const noScheme = rawUrl.replace(/^file:\/\/\/?/, '');
+      const hashIdx = noScheme.indexOf('#');
+      const rawPath = hashIdx >= 0 ? noScheme.slice(0, hashIdx) : noScheme;
+      const hashPart = hashIdx >= 0 ? noScheme.slice(hashIdx + 1) : '';
+      const lineMatch = hashPart.match(/^L(\d+)(?:-L?(\d+))?$/i);
+      let decoded = rawPath;
+      try {
+        decoded = decodeURIComponent(rawPath);
+      } catch {
+        // Keep rawPath if percent-decoding fails
+      }
+      return stash(makeFileLink(label, decoded, lineMatch?.[1], lineMatch?.[2]));
+    });
 
-    return escaped.replace(/\u0000CODE(\d+)\u0000/g, (_m, idxStr: string) => codeTokens[Number(idxStr)] ?? '');
+    text = text.replace(
+      /(^|[\s(])([a-zA-Z0-9_./\\-]+\.([a-zA-Z0-9]{1,8}))(?::(\d+)(?:-(\d+))?|#L(\d+)(?:-L?(\d+))?)(?=[\s),.;:!?]|$)/g,
+      (full, prefix: string, filePath: string, ext: string, cStart?: string, cEnd?: string, hStart?: string, hEnd?: string) => {
+        if (!FILE_EXT_RE.test(ext)) {
+          return full;
+        }
+        const startLine = cStart || hStart;
+        const endLine = cEnd || hEnd;
+        const hasSlash = filePath.includes('/') || filePath.includes('\\');
+        if (!startLine && !hasSlash) {
+          return full;
+        }
+        const display = `${filePath}${startLine ? `:${startLine}${endLine ? `-${endLine}` : ''}` : ''}`;
+        return `${prefix}${stash(makeFileLink(display, filePath, startLine, endLine))}`;
+      }
+    );
+
+    text = text.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    text = text.replace(/(^|[^\w*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+
+    return text.replace(/\u0000TOK(\d+)\u0000/g, (_m, idxStr: string) => tokens[Number(idxStr)] ?? '');
   };
 
   const lines = String(markdown ?? '').replace(/\r\n?/g, '\n').split('\n');

@@ -7,6 +7,7 @@ import { resolveProvider, type ProviderMode } from '../llm/providerFactory.js';
 import { auditWorkspaceForAiSlop, type AuditReport } from '../tools/aiAuditTools.js';
 import { detectTestCommand } from '../tools/commandTools.js';
 import { runGit } from '../tools/gitTools.js';
+import { assertNoSymlinkEscape, resolveSafePath } from '../tools/pathUtils.js';
 import { toSarifReport } from '../tools/sarifExport.js';
 import type { ApprovalRequest } from '../tools/types.js';
 import { getWebviewHtml } from './webviewHtml.js';
@@ -87,6 +88,13 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         case 'copyText':
           await vscode.env.clipboard.writeText(String(msg.text ?? ''));
           break;
+        case 'openFileLocation':
+          await this.openFileLocation(
+            String(msg.file ?? ''),
+            Number(msg.line ?? 0),
+            Number(msg.endLine ?? 0)
+          );
+          break;
       }
     });
   }
@@ -163,6 +171,44 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         ? `${resolved.providerLabel}: ${resolved.model}`
         : resolved.statusLabel,
     });
+  }
+
+  private async openFileLocation(rawFile: string, line = 0, endLine = 0): Promise<void> {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder || !rawFile.trim()) {
+      return;
+    }
+    const rootDir = folder.uri.fsPath;
+    let candidate = rawFile.trim();
+    if (path.isAbsolute(candidate)) {
+      candidate = path.relative(rootDir, candidate);
+    }
+    try {
+      const absPath = resolveSafePath(rootDir, candidate);
+      await assertNoSymlinkEscape(rootDir, absPath);
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(absPath));
+      const editor = await vscode.window.showTextDocument(doc, { preview: false });
+
+      if (line > 0 && doc.lineCount > 0) {
+        const startIdx = Math.min(Math.max(0, line - 1), doc.lineCount - 1);
+        const endIdx =
+          endLine >= line ? Math.min(endLine - 1, doc.lineCount - 1) : startIdx;
+        const range = new vscode.Range(startIdx, 0, endIdx, doc.lineAt(endIdx).text.length);
+        editor.selection = new vscode.Selection(range.start, range.end);
+        editor.revealRange(range, vscode.TextEditorRevealType.InCenter);
+
+        const highlight = vscode.window.createTextEditorDecorationType({
+          backgroundColor: new vscode.ThemeColor('editor.findMatchHighlightBackground'),
+          isWholeLine: true,
+        });
+        editor.setDecorations(highlight, [range]);
+        setTimeout(() => highlight.dispose(), 2500);
+      }
+    } catch (err: unknown) {
+      vscode.window.showWarningMessage(
+        `Could not open "${rawFile}": ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
 
   private async requestApproval(req: ApprovalRequest): Promise<boolean> {

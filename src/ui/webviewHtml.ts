@@ -269,6 +269,13 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     .msg.assistant a:hover {
       text-decoration: underline;
     }
+    .msg.assistant a.file-link {
+      cursor: pointer;
+      border-bottom: 1px dashed var(--vscode-textLink-foreground);
+    }
+    .msg.assistant a.file-link code {
+      color: var(--vscode-textLink-foreground);
+    }
     .msg.tool {
       font-family: var(--vscode-editor-font-family);
       font-size: 11px;
@@ -490,6 +497,18 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       setBusy(true);
       vscode.postMessage({ type: 'sendPrompt', text: clean });
     }
+
+    messagesEl.addEventListener('click', (e) => {
+      const target = e.target && e.target.closest ? e.target.closest('a.file-link') : null;
+      if (!target) return;
+      e.preventDefault();
+      vscode.postMessage({
+        type: 'openFileLocation',
+        file: target.dataset.file || '',
+        line: Number(target.dataset.line || 0),
+        endLine: Number(target.dataset.endLine || 0),
+      });
+    });
 
     sendBtn.addEventListener('click', () => sendPrompt(promptInput.value));
     stopBtn.addEventListener('click', () => vscode.postMessage({ type: 'stopRun' }));
