@@ -12,6 +12,22 @@ export interface JsTestCaseInfo {
   hasAssertion: boolean;
 }
 
+export interface ImportedHelperCall {
+  name: string;
+  sourceSpecifier: string;
+  line: number;
+  testName: string;
+  testLine: number;
+}
+
+export interface ExportedHelperInfo {
+  name: string;
+  line: number;
+  hasAnyAssertion: boolean;
+  hasStrictAssertion: boolean;
+  weakAssertionLines: number[];
+}
+
 export interface JsAstPatterns {
   imports: JsImportRef[];
   emptyCatches: Array<{ line: number; snippet: string }>;
@@ -20,6 +36,7 @@ export interface JsAstPatterns {
   unimplementedThrows: Array<{ line: number; snippet: string }>;
   tautologicalAssertions: Array<{ line: number; snippet: string }>;
   vacuousTests: JsTestCaseInfo[];
+  importedHelperCalls: ImportedHelperCall[];
 }
 
 const ASSERTION_IDENTIFIERS = new Set([
@@ -109,6 +126,56 @@ export function analyzeJsTsWithAst(
   const unimplementedThrows: Array<{ line: number; snippet: string }> = [];
   const tautologicalAssertions: Array<{ line: number; snippet: string }> = [];
   const vacuousTests: JsTestCaseInfo[] = [];
+  const importedHelperCalls: ImportedHelperCall[] = [];
+  const relativeNamedImports = new Map<string, string>();
+
+  // Pre-collect relative named imports so test cases can resolve cross-file helpers
+  if (options.isTestFile) {
+    for (const stmt of sf.statements) {
+      if (
+        ts.isImportDeclaration(stmt) &&
+        !stmt.importClause?.isTypeOnly &&
+        ts.isStringLiteral(stmt.moduleSpecifier) &&
+        stmt.moduleSpecifier.text.startsWith('.')
+      ) {
+        const spec = stmt.moduleSpecifier.text;
+        const bindings = stmt.importClause?.namedBindings;
+        if (bindings && ts.isNamedImports(bindings)) {
+          for (const el of bindings.elements) {
+            if (!el.isTypeOnly) {
+              relativeNamedImports.set(el.name.text, spec);
+            }
+          }
+        }
+        if (stmt.importClause?.name) {
+          relativeNamedImports.set(stmt.importClause.name.text, spec);
+        }
+      } else if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          if (
+            decl.initializer &&
+            ts.isCallExpression(decl.initializer) &&
+            ts.isIdentifier(decl.initializer.expression) &&
+            decl.initializer.expression.text === 'require' &&
+            decl.initializer.arguments[0] &&
+            ts.isStringLiteral(decl.initializer.arguments[0]) &&
+            decl.initializer.arguments[0].text.startsWith('.')
+          ) {
+            const spec = decl.initializer.arguments[0].text;
+            if (ts.isObjectBindingPattern(decl.name)) {
+              for (const el of decl.name.elements) {
+                if (ts.isIdentifier(el.name)) {
+                  relativeNamedImports.set(el.name.text, spec);
+                }
+              }
+            } else if (ts.isIdentifier(decl.name)) {
+              relativeNamedImports.set(decl.name.text, spec);
+            }
+          }
+        }
+      }
+    }
+  }
 
   // Pre-collect local helper functions in test files that perform assertions
   const assertionHelpers = new Set<string>();
@@ -173,13 +240,32 @@ export function analyzeJsTsWithAst(
           const testName = arg0 && ts.isStringLiteralLike(arg0) ? arg0.text : '(unnamed test)';
           const fnArg = node.arguments[1];
           if (fnArg && (ts.isArrowFunction(fnArg) || ts.isFunctionExpression(fnArg))) {
+            const testLine = getLine(sf, node.getStart(sf));
             const hasAssertion = containsAssertion(fnArg.body, assertionHelpers);
             if (!hasAssertion) {
               vacuousTests.push({
                 name: testName,
-                line: getLine(sf, node.getStart(sf)),
+                line: testLine,
                 hasAssertion: false,
               });
+            }
+            if (relativeNamedImports.size > 0) {
+              const findImportedCalls = (n: ts.Node) => {
+                if (ts.isCallExpression(n) && ts.isIdentifier(n.expression)) {
+                  const sourceSpecifier = relativeNamedImports.get(n.expression.text);
+                  if (sourceSpecifier) {
+                    importedHelperCalls.push({
+                      name: n.expression.text,
+                      sourceSpecifier,
+                      line: getLine(sf, n.getStart(sf)),
+                      testName,
+                      testLine,
+                    });
+                  }
+                }
+                ts.forEachChild(n, findImportedCalls);
+              };
+              findImportedCalls(fnArg.body);
             }
           }
         }
@@ -261,5 +347,134 @@ export function analyzeJsTsWithAst(
     unimplementedThrows,
     tautologicalAssertions,
     vacuousTests,
+    importedHelperCalls,
   };
+}
+
+const WEAK_ASSERTION_MATCHERS = new Set([
+  'toBeTruthy',
+  'toBeFalsy',
+  'toBeDefined',
+  'toBeNull',
+  'toBeUndefined',
+]);
+
+function inspectAssertionBody(
+  sf: ts.SourceFile,
+  body: ts.Node,
+  localHelpers: Set<string>
+): { hasAnyAssertion: boolean; hasStrictAssertion: boolean; weakAssertionLines: number[] } {
+  const hasAnyAssertion = containsAssertion(body, localHelpers);
+  const weakAssertionLines: number[] = [];
+  let hasStrict = false;
+
+  const visit = (n: ts.Node) => {
+    if (ts.isCallExpression(n)) {
+      const name = getCallName(n.expression);
+      if (name) {
+        const lastSegment = name.includes('.') ? name.split('.').pop()! : name;
+        if (WEAK_ASSERTION_MATCHERS.has(lastSegment) || name === 'assert.ok' || name === 'assert') {
+          weakAssertionLines.push(getLine(sf, n.getStart(sf)));
+        } else if (
+          name.startsWith('expect(') ||
+          (name.includes('.') && n.expression && ts.isPropertyAccessExpression(n.expression) && getCallName(n.expression.expression)?.startsWith('expect')) ||
+          name.startsWith('assert.') ||
+          localHelpers.has(name)
+        ) {
+          hasStrict = true;
+        }
+      }
+      // Check chained expect(x).toBe(...) where n.expression is PropertyAccess on CallExpression `expect(...)`
+      if (ts.isPropertyAccessExpression(n.expression) && ts.isCallExpression(n.expression.expression)) {
+        const inner = getCallName(n.expression.expression.expression);
+        if (inner === 'expect') {
+          const matcher = n.expression.name.text;
+          if (!WEAK_ASSERTION_MATCHERS.has(matcher)) {
+            hasStrict = true;
+          }
+        }
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(body);
+
+  return {
+    hasAnyAssertion,
+    hasStrictAssertion: hasAnyAssertion && (hasStrict || weakAssertionLines.length === 0),
+    weakAssertionLines,
+  };
+}
+
+export function analyzeExportedAssertionHelpers(
+  filePath: string,
+  content: string
+): Map<string, ExportedHelperInfo> {
+  const scriptKind = filePath.endsWith('.tsx')
+    ? ts.ScriptKind.TSX
+    : filePath.endsWith('.jsx')
+      ? ts.ScriptKind.JSX
+      : filePath.endsWith('.js') || filePath.endsWith('.mjs') || filePath.endsWith('.cjs')
+        ? ts.ScriptKind.JS
+        : ts.ScriptKind.TS;
+
+  const sf = ts.createSourceFile(filePath, content, ts.ScriptTarget.Latest, true, scriptKind);
+  const localHelpers = new Set<string>();
+  const exported = new Map<string, ExportedHelperInfo>();
+
+  const registerIfExported = (name: string, bodyNode: ts.Node, defLine: number) => {
+    const info = inspectAssertionBody(sf, bodyNode, localHelpers);
+    if (info.hasAnyAssertion) {
+      localHelpers.add(name);
+    }
+    exported.set(name, {
+      name,
+      line: defLine,
+      hasAnyAssertion: info.hasAnyAssertion,
+      hasStrictAssertion: info.hasStrictAssertion,
+      weakAssertionLines: info.weakAssertionLines,
+    });
+  };
+
+  for (const stmt of sf.statements) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name && stmt.body) {
+      registerIfExported(stmt.name.text, stmt.body, getLine(sf, stmt.getStart(sf)));
+    } else if (ts.isVariableStatement(stmt)) {
+      for (const decl of stmt.declarationList.declarations) {
+        if (
+          ts.isIdentifier(decl.name) &&
+          decl.initializer &&
+          (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer))
+        ) {
+          registerIfExported(decl.name.text, decl.initializer.body, getLine(sf, decl.getStart(sf)));
+        }
+      }
+    } else if (
+      ts.isExpressionStatement(stmt) &&
+      ts.isBinaryExpression(stmt.expression) &&
+      stmt.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      const leftText = stmt.expression.left.getText(sf);
+      if (leftText === 'module.exports' && ts.isObjectLiteralExpression(stmt.expression.right)) {
+        for (const prop of stmt.expression.right.properties) {
+          if (ts.isShorthandPropertyAssignment(prop)) {
+            continue;
+          }
+          if (ts.isPropertyAssignment(prop) && ts.isIdentifier(prop.name)) {
+            const init = prop.initializer;
+            if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+              registerIfExported(prop.name.text, init.body, getLine(sf, prop.getStart(sf)));
+            } else if (ts.isIdentifier(init) && exported.has(init.text)) {
+              const existing = exported.get(init.text)!;
+              exported.set(prop.name.text, { ...existing, name: prop.name.text });
+            }
+          } else if (ts.isMethodDeclaration(prop) && ts.isIdentifier(prop.name) && prop.body) {
+            registerIfExported(prop.name.text, prop.body, getLine(sf, prop.getStart(sf)));
+          }
+        }
+      }
+    }
+  }
+
+  return exported;
 }

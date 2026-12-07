@@ -30,6 +30,8 @@ export interface DiffCoverageReport {
   coverageSource?: string;
   suggestedCoverageCommand?: string | null;
   diffBase: string;
+  isStale?: boolean;
+  staleReasons?: string[];
   totalChangedLines: number;
   coveredChangedLines: number;
   uncoveredChangedLines: number;
@@ -406,11 +408,40 @@ export async function computeDiffCoverage(
     };
   }
 
-  const rawCov = await fs.readFile(path.join(rootDir, artifact.path), 'utf8');
+  const covFullPath = path.join(rootDir, artifact.path);
+  const [rawCov, covStat] = await Promise.all([
+    fs.readFile(covFullPath, 'utf8'),
+    fs.stat(covFullPath),
+  ]);
   const covMap =
     artifact.format === 'istanbul'
       ? parseIstanbulCoverageJson(rawCov, rootDir)
       : parseLcov(rawCov, rootDir);
+
+  const staleReasons: string[] = [];
+  const [headCommitRes, covCommitRes, covStatusRes] = await Promise.all([
+    runGit(['log', '-1', '--format=%H|%ct'], rootDir),
+    runGit(['log', '-1', '--format=%H|%ct', '--', artifact.path], rootDir),
+    runGit(['status', '--porcelain=v1', '--', artifact.path], rootDir),
+  ]);
+
+  if (
+    headCommitRes.ok &&
+    covCommitRes.ok &&
+    covCommitRes.stdout.trim() &&
+    covStatusRes.ok &&
+    !covStatusRes.stdout.trim()
+  ) {
+    const [headHash, headEpochStr] = headCommitRes.stdout.trim().split('|');
+    const [covHash, covEpochStr] = covCommitRes.stdout.trim().split('|');
+    const headEpoch = Number(headEpochStr) || 0;
+    const covEpoch = Number(covEpochStr) || 0;
+    if (headHash && covHash && headHash !== covHash && headEpoch >= covEpoch) {
+      staleReasons.push(
+        `${artifact.path} was last committed at ${covHash.slice(0, 7)}, older than HEAD ${headHash.slice(0, 7)}.`
+      );
+    }
+  }
 
   const overallCoveragePercent = overallPercentFromMap(covMap);
 
@@ -455,6 +486,28 @@ export async function computeDiffCoverage(
 
   for (const [file, changedLines] of changedLinesMap.entries()) {
     if (!isSourceNonTestFile(file)) continue;
+    try {
+      const fileFullPath = path.join(rootDir, file);
+      const [fileStat, fileContent] = await Promise.all([
+        fs.stat(fileFullPath),
+        fs.readFile(fileFullPath, 'utf8'),
+      ]);
+      if (fileStat.mtimeMs > covStat.mtimeMs + 50) {
+        staleReasons.push(`${file} was modified after ${artifact.path} was generated.`);
+      }
+      const covForCheck = covMap.get(file);
+      if (covForCheck && covForCheck.lineHits.size > 0) {
+        const actualLineCount = fileContent.split(/\r?\n/).length;
+        const maxCovLine = Math.max(...covForCheck.lineHits.keys());
+        if (maxCovLine > actualLineCount) {
+          staleReasons.push(
+            `${file} has ${actualLineCount} lines, fewer than coverage line ${maxCovLine}.`
+          );
+        }
+      }
+    } catch {
+      // Ignore deleted or unreadable files
+    }
     const cov = covMap.get(file);
     if (!cov) continue;
 
@@ -501,11 +554,14 @@ export async function computeDiffCoverage(
   const diffCoveragePercent =
     totalChangedLines > 0 ? Number(((coveredChangedLines / totalChangedLines) * 100).toFixed(1)) : null;
 
+  const isStale = staleReasons.length > 0;
   return {
     coverageAvailable: true,
     coverageSource: artifact.path,
     suggestedCoverageCommand,
     diffBase,
+    isStale,
+    ...(isStale ? { staleReasons, note: `Coverage report may be stale: ${staleReasons.join(' ')}` } : {}),
     totalChangedLines,
     coveredChangedLines,
     uncoveredChangedLines,

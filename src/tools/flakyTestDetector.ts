@@ -39,6 +39,8 @@ export interface FlakyDetectionReport {
   consistentFailures: string[];
   orderDependentDetected: boolean;
   orderCheckNote?: string;
+  concurrencyFlakyDetected: boolean;
+  concurrencyCheckNote?: string;
   runs: RunExecutionSummary[];
   smells: FlakySmell[];
 }
@@ -181,6 +183,8 @@ export async function detectFlakyTests(options: {
   command?: string;
   runs?: number;
   shuffleCommand?: string;
+  parallelCommand?: string;
+  parallelRuns?: number;
   targetTestFiles?: string[];
   timeoutSeconds?: number;
   ctx?: ToolContext;
@@ -204,7 +208,13 @@ export async function detectFlakyTests(options: {
       toolName: 'detect_flaky_tests',
       risk: 'exec',
       summary: `Run "${command}" ${runs} times to detect flaky tests`,
-      details: options.shuffleCommand ? `Plus order-shuffled run: ${options.shuffleCommand}` : undefined,
+      details:
+        [
+          options.shuffleCommand ? `Order-shuffled run: ${options.shuffleCommand}` : '',
+          options.parallelCommand ? `Parallel run: ${options.parallelCommand}` : '',
+        ]
+          .filter(Boolean)
+          .join('; ') || undefined,
     });
     if (!approved) {
       return { error: `User declined running flaky test check (${command}).` };
@@ -270,8 +280,44 @@ export async function detectFlakyTests(options: {
     }
   }
 
+  let concurrencyFlakyDetected = false;
+  let concurrencyCheckNote: string | undefined;
+  if (options.parallelCommand?.trim()) {
+    const pCmd = options.parallelCommand.trim();
+    const pRuns = Math.min(Math.max(Number(options.parallelRuns ?? 2), 1), 5);
+    let pPass = 0;
+    let pFail = 0;
+    const pFailedTests = new Set<string>();
+    for (let i = 0; i < pRuns; i++) {
+      if (options.ctx?.signal?.aborted) break;
+      const pRes = await runner(pCmd, options.rootDir, timeoutMs, options.ctx?.signal);
+      const pPassed = pRes.exitCode === 0 && !pRes.timedOut;
+      if (pPassed) {
+        pPass += 1;
+      } else {
+        pFail += 1;
+        for (const t of extractFailingTestNames(pRes.stdout + '\n' + pRes.stderr)) {
+          pFailedTests.add(t);
+        }
+      }
+    }
+    if ((passCount === runs && pFail > 0) || (pPass > 0 && pFail > 0)) {
+      concurrencyFlakyDetected = true;
+      const detail = pFailedTests.size > 0 ? ` Failing: ${[...pFailedTests].slice(0, 5).join(', ')}.` : '';
+      concurrencyCheckNote = `Passed ${passCount}/${runs} baseline runs but failed ${pFail}/${pRuns} parallel runs ("${pCmd}").${detail}`;
+    } else if (pFail === 0) {
+      concurrencyCheckNote = `All ${pRuns} parallel run(s) ("${pCmd}") passed.`;
+    } else {
+      concurrencyCheckNote = `Parallel run ("${pCmd}") failed consistently (${pFail}/${pRuns}).`;
+    }
+  }
+
   const smells = await scanTestFlakinessSmells(options.rootDir, options.targetTestFiles);
-  const isFlaky = (passCount > 0 && failCount > 0) || flakyTests.length > 0 || orderDependentDetected;
+  const isFlaky =
+    (passCount > 0 && failCount > 0) ||
+    flakyTests.length > 0 ||
+    orderDependentDetected ||
+    concurrencyFlakyDetected;
 
   return {
     command,
@@ -284,6 +330,8 @@ export async function detectFlakyTests(options: {
     consistentFailures,
     orderDependentDetected,
     ...(orderCheckNote ? { orderCheckNote } : {}),
+    concurrencyFlakyDetected,
+    ...(concurrencyCheckNote ? { concurrencyCheckNote } : {}),
     runs: runSummaries,
     smells,
   };
@@ -305,6 +353,14 @@ export function createFlakyTestTools(): ToolDefinition[] {
             type: Type.STRING,
             description: 'Optional randomized/shuffled test command to detect order-dependent tests.',
           },
+          parallelCommand: {
+            type: Type.STRING,
+            description: 'Optional parallel/concurrent test command to detect race conditions or shared-state concurrency flakiness.',
+          },
+          parallelRuns: {
+            type: Type.INTEGER,
+            description: 'Number of parallel command repetitions (1-5, default 2).',
+          },
           targetTestFiles: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
@@ -322,6 +378,8 @@ export function createFlakyTestTools(): ToolDefinition[] {
         command: typeof args.command === 'string' ? args.command : undefined,
         runs: typeof args.runs === 'number' ? args.runs : undefined,
         shuffleCommand: typeof args.shuffleCommand === 'string' ? args.shuffleCommand : undefined,
+        parallelCommand: typeof args.parallelCommand === 'string' ? args.parallelCommand : undefined,
+        parallelRuns: typeof args.parallelRuns === 'number' ? args.parallelRuns : undefined,
         targetTestFiles,
         ctx,
       });

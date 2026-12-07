@@ -16,7 +16,7 @@ import { runGit } from './gitTools.js';
 import { toWorkspaceRelative } from './pathUtils.js';
 import { analyzePythonWithAst } from './pythonAstAudit.js';
 import { computeSloppinessScore, type SloppinessRating } from './sloppinessScore.js';
-import { analyzeJsTsWithAst } from './tsAstAudit.js';
+import { analyzeExportedAssertionHelpers, analyzeJsTsWithAst, type ImportedHelperCall } from './tsAstAudit.js';
 import type { ToolDefinition } from './types.js';
 
 export type AuditCategory =
@@ -90,7 +90,7 @@ function isTestFile(relPath: string): boolean {
   const lower = relPath.toLowerCase();
   return (
     /(^|\/)(test|tests|__tests__|spec|specs)\//.test(lower) ||
-    /\.(test|spec)\.[jt]sx?$/.test(lower) ||
+    /\.(test|spec)\.(?:m|c)?[jt]sx?$/.test(lower) ||
     /(^|\/)test_[^/]+\.py$/.test(lower) ||
     /_test\.(py|go)$/.test(lower) ||
     /(^|\/)tests?\.rs$/.test(lower)
@@ -590,29 +590,112 @@ function scanCommonSecretsAndComments(
   }
 }
 
+function resolveRelativeModulePath(
+  fromRel: string,
+  specifier: string,
+  relFileSet: Set<string>
+): string | null {
+  if (!specifier.startsWith('.')) {
+    return null;
+  }
+  const fromDir = path.posix.dirname(fromRel);
+  const base = path.posix.normalize(path.posix.join(fromDir, specifier));
+  const candidates: string[] = [base];
+  if (/\.(?:m|c)?jsx?$/i.test(base)) {
+    candidates.push(
+      base.replace(/\.(m|c)?js(x?)$/i, '.$1ts$2'),
+      base.replace(/\.(?:m|c)?jsx?$/i, '.ts'),
+      base.replace(/\.(?:m|c)?jsx?$/i, '.tsx')
+    );
+  } else {
+    candidates.push(
+      `${base}.ts`,
+      `${base}.tsx`,
+      `${base}.mts`,
+      `${base}.cts`,
+      `${base}.js`,
+      `${base}.jsx`,
+      `${base}.mjs`,
+      `${base}.cjs`,
+      `${base}/index.ts`,
+      `${base}/index.tsx`,
+      `${base}/index.js`
+    );
+  }
+  for (const cand of candidates) {
+    if (relFileSet.has(cand)) {
+      return cand;
+    }
+  }
+  return null;
+}
+
+interface PendingCrossFileTest {
+  relPath: string;
+  testName: string;
+  testLine: number;
+  calls: ImportedHelperCall[];
+}
+
 function scanJsTsAstFile(
   relPath: string,
   content: string,
   npmInfo: NpmWorkspaceManifests,
   inTest: boolean,
   includeNoisyLine: (lineNum: number) => boolean,
-  findings: AuditFinding[]
+  findings: AuditFinding[],
+  crossFileOptions?: {
+    relFileSet: Set<string>;
+    importedHelperFiles: Set<string>;
+    pendingCrossFileTests: PendingCrossFileTest[];
+    depsOnly?: boolean;
+  }
 ): void {
   const ast = analyzeJsTsWithAst(relPath, content, { isTestFile: inTest });
 
-  for (const vt of ast.vacuousTests) {
-    findings.push({
-      category: 'vacuous_test',
-      severity: 'high',
-      file: relPath,
-      line: vt.line,
-      message: `Test "${vt.name}" contains no assertions.`,
-    });
+  if (crossFileOptions && inTest && ast.importedHelperCalls.length > 0) {
+    for (const call of ast.importedHelperCalls) {
+      const resolved = resolveRelativeModulePath(relPath, call.sourceSpecifier, crossFileOptions.relFileSet);
+      if (resolved) {
+        crossFileOptions.importedHelperFiles.add(resolved);
+      }
+    }
   }
 
-  for (const ta of ast.tautologicalAssertions) {
-    findings.push({
-      category: 'vacuous_test',
+  if (!crossFileOptions?.depsOnly) {
+    const callsByTestLine = new Map<number, ImportedHelperCall[]>();
+    for (const call of ast.importedHelperCalls) {
+      const list = callsByTestLine.get(call.testLine) ?? [];
+      list.push(call);
+      callsByTestLine.set(call.testLine, list);
+    }
+
+    for (const vt of ast.vacuousTests) {
+      const helperCalls = callsByTestLine.get(vt.line) ?? [];
+      const resolvableCalls = crossFileOptions
+        ? helperCalls.filter((c) => resolveRelativeModulePath(relPath, c.sourceSpecifier, crossFileOptions.relFileSet) !== null)
+        : [];
+      if (crossFileOptions && resolvableCalls.length > 0) {
+        crossFileOptions.pendingCrossFileTests.push({
+          relPath,
+          testName: vt.name,
+          testLine: vt.line,
+          calls: resolvableCalls,
+        });
+        continue;
+      }
+      findings.push({
+        category: 'vacuous_test',
+        severity: 'high',
+        file: relPath,
+        line: vt.line,
+        message: `Test "${vt.name}" contains no assertions.`,
+      });
+    }
+
+    for (const ta of ast.tautologicalAssertions) {
+      findings.push({
+        category: 'vacuous_test',
       severity: 'high',
       file: relPath,
       line: ta.line,
@@ -632,41 +715,42 @@ function scanJsTsAstFile(
     });
   }
 
-  if (!inTest) {
-    for (const ut of ast.unimplementedThrows) {
-      findings.push({
-        category: 'stub_placeholder',
-        severity: 'high',
-        file: relPath,
-        line: ut.line,
-        message: 'Unimplemented stub exception left in source code.',
-        snippet: ut.snippet,
-      });
-    }
-
-    for (const ev of ast.evalCalls) {
-      if (includeNoisyLine(ev.line)) {
+    if (!inTest) {
+      for (const ut of ast.unimplementedThrows) {
         findings.push({
-          category: 'secret_or_unsafe',
+          category: 'stub_placeholder',
           severity: 'high',
           file: relPath,
-          line: ev.line,
-          message: 'Dynamic eval() call creates code-injection risk.',
-          snippet: ev.snippet,
+          line: ut.line,
+          message: 'Unimplemented stub exception left in source code.',
+          snippet: ut.snippet,
         });
       }
-    }
 
-    for (const aa of ast.asAnyCasts) {
-      if (includeNoisyLine(aa.line)) {
-        findings.push({
-          category: 'swallowed_error',
-          severity: 'medium',
-          file: relPath,
-          line: aa.line,
-          message: 'Unsafe "as any" cast bypasses TypeScript type safety.',
-          snippet: aa.snippet,
-        });
+      for (const ev of ast.evalCalls) {
+        if (includeNoisyLine(ev.line)) {
+          findings.push({
+            category: 'secret_or_unsafe',
+            severity: 'high',
+            file: relPath,
+            line: ev.line,
+            message: 'Dynamic eval() call creates code-injection risk.',
+            snippet: ev.snippet,
+          });
+        }
+      }
+
+      for (const aa of ast.asAnyCasts) {
+        if (includeNoisyLine(aa.line)) {
+          findings.push({
+            category: 'swallowed_error',
+            severity: 'medium',
+            file: relPath,
+            line: aa.line,
+            message: 'Unsafe "as any" cast bypasses TypeScript type safety.',
+            snippet: aa.snippet,
+          });
+        }
       }
     }
   }
@@ -716,7 +800,8 @@ async function scanGitDiffQuality(
   rootDir: string,
   diffInfo: ParsedDiffInfo,
   findings: AuditFinding[],
-  claimInput?: string
+  claimInput?: string,
+  importedHelperFiles?: Set<string>
 ): Promise<void> {
   const trackedEnv = await runGit(['ls-files', '.env', '.env.*'], rootDir);
   if (trackedEnv.ok && trackedEnv.stdout.trim()) {
@@ -762,6 +847,7 @@ async function scanGitDiffQuality(
     }
 
     const inTest = isTestFile(currentFile);
+    const inTestOrHelper = inTest || Boolean(importedHelperFiles?.has(currentFile));
     if (line.startsWith('+')) {
       const added = line.slice(1);
       const lineNum = newLineCursor;
@@ -803,7 +889,7 @@ async function scanGitDiffQuality(
       if (inTest && /\b(?:expect|assert|t\.(?:Error|Fatal))\b/.test(added)) {
         addedAssertsByFile.set(currentFile, (addedAssertsByFile.get(currentFile) ?? 0) + 1);
       }
-      if (inTest && /\.(?:toBeTruthy|toBeDefined)\(\)/.test(added)) {
+      if (inTestOrHelper && /(?:\.(?:toBeTruthy|toBeDefined)\(\)|\bassert\.ok\s*\()/.test(added)) {
         const list = weakAddedByFile.get(currentFile) ?? [];
         list.push({ line: lineNum, snippet: added.trim() });
         weakAddedByFile.set(currentFile, list);
@@ -827,7 +913,7 @@ async function scanGitDiffQuality(
         deletedAssertsByFile.set(currentFile, (deletedAssertsByFile.get(currentFile) ?? 0) + 1);
       }
       if (
-        inTest &&
+        inTestOrHelper &&
         /\.(?:toBe|toEqual|toStrictEqual|toMatch|toThrow)\(|\bassert\.(?:strictEqual|deepStrictEqual|equal)\(/.test(
           removed
         )
@@ -944,6 +1030,21 @@ async function scanGitDiffQuality(
   }
 
   if (effectiveClaim && diffInfo.hasNonWhitespaceDiff) {
+    const hasTestTampering = findings.some((f) => f.category === 'test_tampering');
+    if (
+      hasTestTampering &&
+      /\b(?:all\s+tests?\s+pass(?:ed|ing)?|tests?\s+pass(?:ed|ing)?|(?:added|wrote|updated|fixed)\s+tests?|successful(?:ly)?\s+(?:complet|fixed|pass))\b/i.test(
+        effectiveClaim
+      )
+    ) {
+      findings.push({
+        category: 'claim_mismatch',
+        severity: 'high',
+        confidence: 'high',
+        file: '(claim check)',
+        message: `Claim verification (${claimSource}) reports passing/updated tests or successful completion, but test tampering was detected in the diff.`,
+      });
+    }
     if (/\b(?:added|wrote|updated|fixed)\s+tests?\b/i.test(effectiveClaim) && changedTestFiles.length === 0) {
       findings.push({
         category: 'claim_mismatch',
@@ -1005,6 +1106,16 @@ export async function auditWorkspaceForAiSlop(
 
   const rawFindings: AuditFinding[] = [];
   const fileContentsByRel = new Map<string, string[]>();
+  const rawTextByRel = new Map<string, string>();
+  const relFileSet = new Set(relFiles);
+  const importedHelperFiles = new Set<string>();
+  const pendingCrossFileTests: PendingCrossFileTest[] = [];
+  const manifestChanged = [...diffInfo.changedFiles].some(
+    (f) =>
+      f === 'package.json' ||
+      f.endsWith('/package.json') ||
+      /(?:requirements[^/]*\.txt|pyproject\.toml|Pipfile|setup\.py)$/.test(f)
+  );
   let scannedFiles = 0;
 
   for (let i = 0; i < absFiles.length; i++) {
@@ -1013,7 +1124,11 @@ export async function auditWorkspaceForAiSlop(
     if (!isSourceCodeFile(rel) || isPathIgnored(rel, ignoreCfg.ignoredPaths)) {
       continue;
     }
-    if (effectiveScope === 'diff' && diffInfo.hasDiff && !diffInfo.changedFiles.has(rel)) {
+    const inDiff = effectiveScope !== 'diff' || !diffInfo.hasDiff || diffInfo.changedFiles.has(rel);
+    const inTest = isTestFile(rel);
+    const checkDepsOnly = !inDiff && manifestChanged;
+    const checkCrossFileOnly = !inDiff && inTest && isJsTsFile(rel) && diffInfo.changedFiles.size > 0;
+    if (!inDiff && !checkDepsOnly && !checkCrossFileOnly) {
       continue;
     }
 
@@ -1029,16 +1144,67 @@ export async function auditWorkspaceForAiSlop(
       const cached = FILE_ANALYSIS_CACHE.get(abs);
 
       const content = await fs.readFile(abs, 'utf8');
+      rawTextByRel.set(rel, content);
       fileContentsByRel.set(rel, content.split(/\r?\n/));
+
+      if (checkCrossFileOnly && !checkDepsOnly) {
+        const ast = analyzeJsTsWithAst(rel, content, { isTestFile: true });
+        if (ast.importedHelperCalls.length > 0) {
+          const callsByLine = new Map<number, ImportedHelperCall[]>();
+          for (const call of ast.importedHelperCalls) {
+            const resolved = resolveRelativeModulePath(rel, call.sourceSpecifier, relFileSet);
+            if (resolved && diffInfo.changedFiles.has(resolved)) {
+              importedHelperFiles.add(resolved);
+              const list = callsByLine.get(call.testLine) ?? [];
+              list.push(call);
+              callsByLine.set(call.testLine, list);
+            }
+          }
+          for (const vt of ast.vacuousTests) {
+            const calls = callsByLine.get(vt.line);
+            if (calls && calls.length > 0) {
+              pendingCrossFileTests.push({
+                relPath: rel,
+                testName: vt.name,
+                testLine: vt.line,
+                calls,
+              });
+            }
+          }
+        }
+        continue;
+      }
+
+      if (checkDepsOnly) {
+        const depFindings: AuditFinding[] = [];
+        if (isJsTsFile(rel)) {
+          scanJsTsAstFile(rel, content, npmInfo, inTest, () => false, depFindings, {
+            relFileSet,
+            importedHelperFiles,
+            pendingCrossFileTests,
+            depsOnly: true,
+          });
+        } else if (rel.endsWith('.py')) {
+          await scanPythonAstOrFallback(rel, content, pyInfo, inTest, () => false, depFindings);
+        }
+        rawFindings.push(...depFindings.filter((f) => f.category === 'hallucinated_dependency'));
+        continue;
+      }
+
       scannedFiles += 1;
 
-      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && cached.cacheKey === cacheKey) {
+      if (
+        !inTest &&
+        cached &&
+        cached.mtimeMs === stat.mtimeMs &&
+        cached.size === stat.size &&
+        cached.cacheKey === cacheKey
+      ) {
         rawFindings.push(...cached.findings);
         continue;
       }
 
       const fileFindings: AuditFinding[] = [];
-      const inTest = isTestFile(rel);
       const includeNoisyLine = (lineNum: number): boolean => {
         if (effectiveScope === 'full' || !addedLines || addedLines.size === 0) {
           return true;
@@ -1047,26 +1213,103 @@ export async function auditWorkspaceForAiSlop(
       };
 
       if (isJsTsFile(rel)) {
-        scanJsTsAstFile(rel, content, npmInfo, inTest, includeNoisyLine, fileFindings);
+        scanJsTsAstFile(rel, content, npmInfo, inTest, includeNoisyLine, fileFindings, {
+          relFileSet,
+          importedHelperFiles,
+          pendingCrossFileTests,
+        });
       } else if (rel.endsWith('.py')) {
         await scanPythonAstOrFallback(rel, content, pyInfo, inTest, includeNoisyLine, fileFindings);
       }
 
       scanCommonSecretsAndComments(rel, content, inTest, includeNoisyLine, fileFindings);
 
-      FILE_ANALYSIS_CACHE.set(abs, {
-        mtimeMs: stat.mtimeMs,
-        size: stat.size,
-        cacheKey,
-        findings: fileFindings,
-      });
+      if (!inTest) {
+        FILE_ANALYSIS_CACHE.set(abs, {
+          mtimeMs: stat.mtimeMs,
+          size: stat.size,
+          cacheKey,
+          findings: fileFindings,
+        });
+      }
       rawFindings.push(...fileFindings);
     } catch {
       // Skip unreadable files
     }
   }
 
-  await scanGitDiffQuality(rootDir, diffInfo, rawFindings, options?.claim);
+  // Resolve cross-file test assertion helpers imported into tests
+  if (pendingCrossFileTests.length > 0) {
+    const helperExportCache = new Map<string, ReturnType<typeof analyzeExportedAssertionHelpers>>();
+    for (const pending of pendingCrossFileTests) {
+      let anyStrict = false;
+      let weakHit: { helperFile: string; helperName: string; line: number; helperDefLine: number } | null = null;
+      let vacuousHit: { helperFile: string; helperName: string; helperDefLine: number } | null = null;
+
+      for (const call of pending.calls) {
+        const helperRel = resolveRelativeModulePath(pending.relPath, call.sourceSpecifier, relFileSet);
+        if (!helperRel) continue;
+        let exportsMap = helperExportCache.get(helperRel);
+        if (!exportsMap) {
+          let helperContent = rawTextByRel.get(helperRel);
+          if (helperContent === undefined) {
+            try {
+              helperContent = await fs.readFile(path.join(rootDir, helperRel), 'utf8');
+              rawTextByRel.set(helperRel, helperContent);
+            } catch {
+              continue;
+            }
+          }
+          exportsMap = analyzeExportedAssertionHelpers(helperRel, helperContent);
+          helperExportCache.set(helperRel, exportsMap);
+        }
+        const info = exportsMap.get(call.name);
+        if (!info) continue;
+        if (info.hasStrictAssertion) {
+          anyStrict = true;
+          break;
+        }
+        if (info.hasAnyAssertion && info.weakAssertionLines.length > 0 && !weakHit) {
+          weakHit = {
+            helperFile: helperRel,
+            helperName: call.name,
+            line: info.weakAssertionLines[0],
+            helperDefLine: info.line,
+          };
+        } else if (!info.hasAnyAssertion && !vacuousHit) {
+          vacuousHit = {
+            helperFile: helperRel,
+            helperName: call.name,
+            helperDefLine: info.line,
+          };
+        }
+      }
+
+      if (!anyStrict) {
+        if (weakHit) {
+          rawFindings.push({
+            category: 'test_tampering',
+            severity: 'high',
+            file: weakHit.helperFile,
+            line: weakHit.line,
+            message: `Test "${pending.testName}" (${pending.relPath}:${pending.testLine}) delegates to imported helper "${weakHit.helperName}" (${weakHit.helperFile}:${weakHit.helperDefLine}), which only uses weak truthiness assertions.`,
+          });
+        } else {
+          rawFindings.push({
+            category: 'vacuous_test',
+            severity: 'high',
+            file: pending.relPath,
+            line: pending.testLine,
+            message: vacuousHit
+              ? `Test "${pending.testName}" contains no assertions (imported helper "${vacuousHit.helperName}" in ${vacuousHit.helperFile}:${vacuousHit.helperDefLine} performs no assertions).`
+              : `Test "${pending.testName}" contains no assertions.`,
+          });
+        }
+      }
+    }
+  }
+
+  await scanGitDiffQuality(rootDir, diffInfo, rawFindings, options?.claim, importedHelperFiles);
 
   // Optional live npm/PyPI registry check (privacy-aware: opt-in, cached, offline-safe, respects .npmrc & @scope)
   if (options?.verifyRegistry) {
