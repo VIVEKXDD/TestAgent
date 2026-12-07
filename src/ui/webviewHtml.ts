@@ -349,12 +349,10 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
   </div>
 
   <div class="btn-row">
-    <button id="quickLastChangesBtn" title="One-click audit of uncommitted diff or last commit (populates Problems panel)">Audit Last Changes</button>
-    <button id="quickLocalScanBtn" title="Deterministic check with zero AI calls">Instant Scan (No AI)</button>
-    <button id="quickTestsBtn">Run &amp; Report Tests</button>
-    <button id="quickSlopBtn">AI Slop Audit</button>
-    <button id="quickGitBtn">Git &amp; Diff Check</button>
-    <button id="quickParallelBtn">Parallel Issue Audit</button>
+    <button id="quickLastChangesBtn" title="Zero-AI audit of uncommitted changes or last commit (updates Problems panel & 0-10 score)">Audit Last Changes</button>
+    <button id="quickLocalScanBtn" title="Zero-AI deterministic scan across the full repository">Full Repo Scan</button>
+    <button id="quickTestsBtn" title="Run project test suite & typecheck/lint and diagnose failures">Run &amp; Report Tests</button>
+    <button id="quickParallelBtn" title="Spawn parallel AI subagents to audit logic bugs and missing edge-case tests">Deep Parallel Audit</button>
   </div>
 
   <div id="scoreBanner" class="score-banner">
@@ -508,26 +506,20 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     });
 
     document.getElementById('quickLastChangesBtn').addEventListener('click', () => {
-      appendMessage('user', 'Audit Last Agent Changes (No AI)');
+      appendMessage('user', 'Audit Last Changes (Zero-AI Diff Scan)');
       setBusy(true);
       vscode.postMessage({ type: 'auditLastChanges' });
     });
-    document.getElementById('quickTestsBtn').addEventListener('click', () => {
-      sendPrompt('Run audit_ai_slop, detect the test runner, run the test suite and diagnostic scripts (like typecheck/lint), and report all issues found in the codebase without modifying any files.');
-    });
-    document.getElementById('quickSlopBtn').addEventListener('click', () => {
-      sendPrompt('Run audit_ai_slop and inspect the flagged files/diffs to report test tampering, vacuous tests, hallucinated dependencies, stubs, swallowed errors, and security risks without modifying any files.');
-    });
     document.getElementById('quickLocalScanBtn').addEventListener('click', () => {
-      appendMessage('user', 'Run Instant Scan (No AI)');
+      appendMessage('user', 'Full Repo Scan (Zero-AI)');
       setBusy(true);
       vscode.postMessage({ type: 'runLocalScan' });
     });
-    document.getElementById('quickGitBtn').addEventListener('click', () => {
-      sendPrompt('Inspect git status and diff, check for test tampering or scope creep, and report any issues you spot without modifying files.');
+    document.getElementById('quickTestsBtn').addEventListener('click', () => {
+      sendPrompt('Detect the test runner, run the test suite and diagnostic scripts (typecheck/lint/build), trace any failures across the codebase, and report root causes and recommended fixes without modifying files.');
     });
     document.getElementById('quickParallelBtn').addEventListener('click', () => {
-      sendPrompt('Spawn parallel read-only subagents and use audit_ai_slop to scan this codebase for bugs, failing edge cases, vacuous tests, and missing tests without modifying files.');
+      sendPrompt('Spawn parallel read-only subagents to deeply audit this codebase for subtle logic bugs, race conditions, unhandled edge cases, and missing test coverage without modifying files.');
     });
 
     document.getElementById('approveBtn').addEventListener('click', () => {

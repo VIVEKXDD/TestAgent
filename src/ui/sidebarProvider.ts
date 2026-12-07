@@ -79,7 +79,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
           await this.handleUserPrompt(String(msg.text ?? ''));
           break;
         case 'runLocalScan':
-          await this.handleDeterministicLocalScan('auto');
+          await this.handleDeterministicLocalScan('full');
           break;
         case 'auditLastChanges':
           await this.auditLastAgentChanges();

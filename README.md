@@ -2,7 +2,7 @@
 
 A read-only VS Code extension that audits AI-generated code, runs your test suite, and publishes findings directly to the **Problems panel** and sidebar **without modifying or editing any files**.
 
-Users can run **Instant Scan / Audit Last Changes** with **zero AI calls**, **Bring Your Own Key (BYOK)** (Google Gemini or any OpenAI-compatible API), or fall back to a **local open-source model** via Ollama / LM Studio.
+Users can run **Audit Last Changes / Full Repo Scan** with **zero AI calls**, **Bring Your Own Key (BYOK)** (Google Gemini or any OpenAI-compatible API), or fall back to a **local open-source model** via Ollama / LM Studio.
 
 ## Capabilities
 
@@ -31,7 +31,7 @@ Users can run **Instant Scan / Audit Last Changes** with **zero AI calls**, **Br
 
 1. Open `c:\Users\vivek\Desktop\Agents` in VS Code.
 2. Press **`F5`** (uses `.vscode/launch.json`) to launch an Extension Development Host window.
-3. Open your target project folder, click **TestAgent** in the left Activity Bar, and try **Audit Last Changes** or **Instant Scan (No AI)**.
+3. Open your target project folder, click **TestAgent** in the left Activity Bar, and try **Audit Last Changes** or **Full Repo Scan**.
 
 ## Packaging for Sharing (`.vsix`)
 
