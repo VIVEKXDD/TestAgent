@@ -133,6 +133,17 @@ async function detectRunnerInDir(
       if (pkg.devDependencies?.jest) {
         return { runner: { directory: relDir, framework: 'jest', command: 'npx jest' }, diagnosticScripts };
       }
+      if (
+        pkg.devDependencies?.['@playwright/test'] ||
+        entrySet.has('playwright.config.ts') ||
+        entrySet.has('playwright.config.js') ||
+        entrySet.has('playwright.config.mjs')
+      ) {
+        return {
+          runner: { directory: relDir, framework: 'playwright', command: 'npx playwright test' },
+          diagnosticScripts,
+        };
+      }
     } catch {
       // Ignore malformed package.json
     }
@@ -169,6 +180,16 @@ async function detectRunnerInDir(
     if (entrySet.has('phpunit.xml') || entrySet.has('phpunit.xml.dist')) {
       return { runner: { directory: relDir, framework: 'phpunit', command: 'vendor/bin/phpunit' }, diagnosticScripts };
     }
+  }
+  if (
+    entrySet.has('playwright.config.ts') ||
+    entrySet.has('playwright.config.js') ||
+    entrySet.has('playwright.config.mjs')
+  ) {
+    return {
+      runner: { directory: relDir, framework: 'playwright', command: 'npx playwright test' },
+      diagnosticScripts,
+    };
   }
 
   return { runner: null, diagnosticScripts };

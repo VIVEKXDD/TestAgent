@@ -25,6 +25,7 @@
     "onCommand:multiAgentCoder.selectProvider",
     "onCommand:multiAgentCoder.runAndReportTests",
     "onCommand:multiAgentCoder.auditLastChanges",
+    "onCommand:multiAgentCoder.diffCoverage",
     "onCommand:multiAgentCoder.exportSarif",
     "onCommand:multiAgentCoder.clearDiagnostics",
     "onCommand:multiAgentCoder.gitSummary"
@@ -69,6 +70,10 @@
       {
         "command": "multiAgentCoder.auditLastChanges",
         "title": "TestAgent: Audit Last Agent Changes (No AI)"
+      },
+      {
+        "command": "multiAgentCoder.diffCoverage",
+        "title": "TestAgent: Check Changed-Code Coverage"
       },
       {
         "command": "multiAgentCoder.exportSarif",

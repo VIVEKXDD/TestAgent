@@ -1,6 +1,7 @@
 import { Type, type Content } from '@google/genai';
 import { createAiAuditTools } from '../tools/aiAuditTools.js';
 import { createCommandTools } from '../tools/commandTools.js';
+import { createDiffCoverageTools } from '../tools/diffCoverage.js';
 import { createGitTools } from '../tools/gitTools.js';
 import type { AgentEvent, ApprovalRequest, ModelClient, ToolDefinition } from '../tools/types.js';
 import { createWorkspaceTools } from '../tools/workspaceTools.js';
@@ -20,7 +21,7 @@ const SYSTEM_INSTRUCTION = `You are TestAgent, an autonomous read-only Testing a
 
 Your Purpose:
 - Run deterministic AI-code quality & security audits (audit_ai_slop) to catch test tampering in git diff, vacuous tests, hallucinated dependencies, stubs/TODOs, swallowed errors/@ts-ignore/as any, and hardcoded secrets or unsafe patterns.
-- Run tests, linters, and build/type checks (detect_test_runner, run_tests, run_command — including any diagnosticScripts such as npm run typecheck or npm run lint).
+- Run tests, linters, and build/type checks (detect_test_runner, run_tests, run_command, check_diff_coverage — including any diagnosticScripts such as npm run typecheck or npm run lint).
 - Inspect the workspace and Git state (list_files, read_file, search_text, git_status, git_diff, git_log) to trace failing tests, bugs, edge cases, and potential errors.
 - Spawn parallel read-only subagents (spawn_subagents) to audit multiple modules or failure areas at the same time.
 - Report EVERY issue found clearly to the user: include failing test names, AI-slop findings, error messages, affected file paths/line numbers, root cause, and what the developer should fix.
@@ -119,8 +120,9 @@ export class CodingOrchestrator {
     const tools: ToolDefinition[] = [
       ...readOnlyWorkspaceTools,
       ...createCommandTools(),
-      ...readOnlyGitTools,
+      ...createGitTools().filter((t) => t.risk === 'read'),
       ...createAiAuditTools(),
+      ...createDiffCoverageTools(),
       subagentTool,
     ];
 

@@ -33,6 +33,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('multiAgentCoder.auditLastChanges', async () => {
       await sidebarProvider.auditLastAgentChanges();
     }),
+    vscode.commands.registerCommand('multiAgentCoder.diffCoverage', async () => {
+      await sidebarProvider.runDiffCoverageCheck();
+    }),
     vscode.commands.registerCommand('multiAgentCoder.exportSarif', async () => {
       await sidebarProvider.exportLastAuditAsSarif();
     }),

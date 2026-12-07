@@ -6,6 +6,7 @@ import { CodingOrchestrator } from '../agents/orchestrator.js';
 import { resolveProvider, type ProviderMode } from '../llm/providerFactory.js';
 import { auditWorkspaceForAiSlop, type AuditReport } from '../tools/aiAuditTools.js';
 import { detectTestCommand } from '../tools/commandTools.js';
+import { computeDiffCoverage } from '../tools/diffCoverage.js';
 import { runGit } from '../tools/gitTools.js';
 import { assertNoSymlinkEscape, resolveSafePath } from '../tools/pathUtils.js';
 import { toSarifReport } from '../tools/sarifExport.js';
@@ -275,6 +276,84 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     const hasUncommitted = status.ok && status.stdout.trim().length > 0;
     const diffBase = hasUncommitted ? undefined : 'HEAD~1';
     await this.handleDeterministicLocalScan('diff', diffBase);
+  }
+
+  async runDiffCoverageCheck(): Promise<void> {
+    await vscode.commands.executeCommand('multiAgentCoder.sidebar.focus');
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder) {
+      await this.view?.webview.postMessage({
+        type: 'error',
+        message: 'Open a project folder in VS Code first so TestAgent has a workspace.',
+      });
+      return;
+    }
+
+    await this.view?.webview.postMessage({ type: 'status', message: 'Checking changed-code coverage...' });
+    try {
+      let report = await computeDiffCoverage(folder.uri.fsPath);
+      if (!report.coverageAvailable && report.suggestedCoverageCommand) {
+        report = await computeDiffCoverage(folder.uri.fsPath, {
+          runCoverage: true,
+          ctx: {
+            rootDir: folder.uri.fsPath,
+            agentId: 'coverage',
+            requestApproval: (req) => this.requestApproval(req),
+          },
+        });
+      }
+
+      const lines: string[] = [`### Changed-Code Coverage Report (base: \`${report.diffBase}\`)`, ''];
+      if (!report.coverageAvailable) {
+        lines.push(report.note || 'No coverage report available.');
+      } else {
+        lines.push(`- **Coverage Source:** \`${report.coverageSource}\``);
+        lines.push(
+          `- **Changed-Line Coverage:** ${
+            report.diffCoveragePercent !== null
+              ? `\`${report.diffCoveragePercent}%\` (${report.coveredChangedLines}/${report.totalChangedLines} changed lines covered)`
+              : 'No tracked changed source lines'
+          }`
+        );
+        if (report.overallCoveragePercent !== null) {
+          const deltaStr =
+            report.coverageDeltaPercent !== undefined && report.coverageDeltaPercent !== null
+              ? ` (${report.coverageDeltaPercent >= 0 ? '+' : ''}${report.coverageDeltaPercent}% vs ${report.diffBase})`
+              : '';
+          lines.push(`- **Overall Coverage:** \`${report.overallCoveragePercent}%\`${deltaStr}`);
+        }
+        if (report.files.length > 0) {
+          lines.push('', '#### Uncovered Changed Code');
+          for (const f of report.files) {
+            const firstLine = f.uncoveredLines[0] ?? 1;
+            const loc = f.uncoveredLines.length > 0 ? `${f.file}:${firstLine}` : f.file;
+            const fnPart =
+              f.uncoveredFunctions.length > 0
+                ? `; uncovered functions: ${f.uncoveredFunctions.map((fn) => `\`${fn.name}\``).join(', ')}`
+                : '';
+            const brPart =
+              f.uncoveredBranchLines.length > 0
+                ? `; uncovered branch lines: ${f.uncoveredBranchLines.slice(0, 6).join(', ')}`
+                : '';
+            lines.push(
+              `- \`${loc}\` — **${f.coveragePercent}%** (${f.changedLinesCovered}/${f.changedLinesTotal} lines)${
+                f.uncoveredLines.length > 0 ? ` — uncovered lines: ${f.uncoveredLines.slice(0, 12).join(', ')}` : ''
+              }${fnPart}${brPart}`
+            );
+          }
+        }
+      }
+
+      await this.view?.webview.postMessage({
+        type: 'assistant_message',
+        text: lines.join('\n'),
+      });
+    } catch (err: unknown) {
+      await this.view?.webview.postMessage({
+        type: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   async exportLastAuditAsSarif(): Promise<void> {
