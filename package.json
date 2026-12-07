@@ -170,6 +170,7 @@
     "watch": "node esbuild.config.mjs --watch",
     "compile:tests": "tsc -p tsconfig.test.json",
     "test": "npm run compile && npm run compile:tests && node --test out-test/test/*.test.js",
+    "validate:real": "npm run compile:tests && node out-test/validation/realWorldValidation.js",
     "package": "npm run compile"
   },
   "dependencies": {

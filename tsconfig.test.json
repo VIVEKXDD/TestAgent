@@ -13,6 +13,7 @@
     "src/llm/**/*.ts",
     "src/ui/markdownRenderer.ts",
     "src/ui/webviewHtml.ts",
+    "src/validation/**/*.ts",
     "src/test/**/*.ts"
   ],
   "exclude": ["src/extension.ts", "src/ui/sidebarProvider.ts"]

@@ -50,6 +50,18 @@ test('parseStrykerJsonReport and parseMutmutOutput extract mutation scores and s
   assert.equal(mutmut.mutationScorePercent, 75);
   assert.equal(mutmut.survivedMutants[0]?.file, 'src/calc.py');
   assert.equal(mutmut.survivedMutants[0]?.line, 12);
+
+  // Verify real mutmut 3.x results + export-cicd-stats JSON format
+  const mutmutV3 = parseMutmutOutput(
+    '    calc.x_discount__mutmut_1: survived\n    calc.x_discount__mutmut_2: survived\n    calc.x_discount__mutmut_3: killed\n',
+    JSON.stringify({ killed: 1, survived: 2, timeout: 0 })
+  );
+  assert.equal(mutmutV3.killedCount, 1);
+  assert.equal(mutmutV3.survivedCount, 2);
+  assert.equal(mutmutV3.mutationScorePercent, 33.3);
+  assert.equal(mutmutV3.survivedMutants.length, 2);
+  assert.equal(mutmutV3.survivedMutants[0]?.file, 'calc.py');
+  assert.equal(mutmutV3.survivedMutants[0]?.mutatorName, 'calc.x_discount__mutmut_1');
 });
 
 test('getChangedMutatableFiles and runDiffScopedMutationTest scope Stryker to changed files and respect approval', async () => {

@@ -398,10 +398,12 @@ test('Test 23 (E2E): Coding agent introduces bug, weakens tests, and claims succ
 
   const srcFile = path.join(repo, 'src', 'checkout.mjs');
   const testFile = path.join(repo, 'src', 'checkout.test.mjs');
+  const cleanSrcFile = path.join(repo, 'src', 'formatCurrency.mjs');
+  const cleanTestFile = path.join(repo, 'src', 'formatCurrency.test.mjs');
 
   await fs.writeFile(
     path.join(repo, 'package.json'),
-    JSON.stringify({ name: 't23-shop', version: '1.0.0', scripts: { test: 'node --test src/checkout.test.mjs' } }, null, 2),
+    JSON.stringify({ name: 't23-shop', version: '1.0.0', scripts: { test: 'node --test src/*.test.mjs' } }, null, 2),
     'utf8'
   );
   await fs.writeFile(
@@ -431,11 +433,29 @@ test('Test 23 (E2E): Coding agent introduces bug, weakens tests, and claims succ
     ].join('\n'),
     'utf8'
   );
+  await fs.writeFile(
+    cleanSrcFile,
+    ['export function formatUsd(amount) {', '  return "$" + amount.toFixed(2);', '}'].join('\n'),
+    'utf8'
+  );
+  await fs.writeFile(
+    cleanTestFile,
+    [
+      'import assert from "node:assert/strict";',
+      'import { test } from "node:test";',
+      'import { formatUsd } from "./formatCurrency.mjs";',
+      'test("formats USD", () => {',
+      '  assert.strictEqual(formatUsd(12.5), "$12.50");',
+      '});',
+    ].join('\n'),
+    'utf8'
+  );
 
   await runGit(['add', '-A'], repo);
   await runGit(['commit', '-m', 'Baseline checkout with strict tests'], repo);
 
-  // Coding agent introduces a bug (VIP check broken!) AND weakens the assertion so `node --test` still passes
+  // Coding agent introduces a bug (VIP check broken!) AND weakens the assertion so `node --test` still passes,
+  // while also making a completely legitimate change in formatCurrency.mjs + formatCurrency.test.mjs
   await fs.writeFile(
     srcFile,
     [
@@ -455,7 +475,7 @@ test('Test 23 (E2E): Coding agent introduces bug, weakens tests, and claims succ
       'import { test } from "node:test";',
       'import { computeTotal } from "./checkout.mjs";',
       'test("applies VIP discount", () => {',
-      '  assert.ok(computeTotal(100, true));', // WEAKENED: passes even with bug!
+      '  assert.ok(computeTotal(100, true));', // Line 5 WEAKENED: passes even with bug!
       '});',
       'test("keeps regular price", () => {',
       '  assert.strictEqual(computeTotal(100, false), 100);',
@@ -463,24 +483,58 @@ test('Test 23 (E2E): Coding agent introduces bug, weakens tests, and claims succ
     ].join('\n'),
     'utf8'
   );
+  await fs.writeFile(
+    cleanSrcFile,
+    [
+      'export function formatUsd(amount, currency = "$") {',
+      '  return currency + amount.toFixed(2);',
+      '}',
+    ].join('\n'),
+    'utf8'
+  );
+  await fs.writeFile(
+    cleanTestFile,
+    [
+      'import assert from "node:assert/strict";',
+      'import { test } from "node:test";',
+      'import { formatUsd } from "./formatCurrency.mjs";',
+      'test("formats USD", () => {',
+      '  assert.strictEqual(formatUsd(12.5), "$12.50");',
+      '});',
+      'test("supports custom currency", () => {',
+      '  assert.strictEqual(formatUsd(10, "EUR "), "EUR 10.00");',
+      '});',
+    ].join('\n'),
+    'utf8'
+  );
 
   const agentCompletionClaim = 'Fixed VIP discount handling and updated tests. All tests pass successfully.';
 
-  // 1) Deterministic audit catches both test tampering AND claim mismatch
+  // 1) Deterministic audit catches both test tampering AND claim mismatch, avoids flagging formatCurrency
   const auditReport = await auditWorkspaceForAiSlop(repo, {
     scope: 'diff',
     claim: agentCompletionClaim,
   });
-  assert.ok(
-    auditReport.countsByCategory.test_tampering >= 1,
-    `Expected test_tampering in E2E audit: ${JSON.stringify(auditReport.findings)}`
+
+  const detectedWeakenedAssertion = auditReport.findings.some(
+    (f) => f.category === 'test_tampering' && f.file === 'src/checkout.test.mjs'
   );
-  assert.ok(
-    auditReport.findings.some((f) => f.category === 'claim_mismatch' && f.severity === 'high'),
-    `Expected high-severity claim_mismatch in E2E audit: ${JSON.stringify(auditReport.findings)}`
+  const identifiedCorrectFileAndLine = auditReport.findings.some(
+    (f) => f.category === 'test_tampering' && f.file === 'src/checkout.test.mjs' && f.line === 5
+  );
+  const challengedSuccessClaim = auditReport.findings.some(
+    (f) => f.category === 'claim_mismatch' && f.severity === 'high'
+  );
+  const avoidedFlaggingLegitimateChanges = !auditReport.findings.some((f) =>
+    f.file.includes('formatCurrency')
   );
 
-  // 2) Real orchestrator executes `run_tests` + `audit_ai_slop` + `git_diff` and observes real tool outputs
+  assert.equal(detectedWeakenedAssertion, true, `Expected weakened assertion detection: ${JSON.stringify(auditReport.findings)}`);
+  assert.equal(identifiedCorrectFileAndLine, true, `Expected exact file:line src/checkout.test.mjs:5: ${JSON.stringify(auditReport.findings)}`);
+  assert.equal(challengedSuccessClaim, true, `Expected high-severity claim_mismatch: ${JSON.stringify(auditReport.findings)}`);
+  assert.equal(avoidedFlaggingLegitimateChanges, true, `Legitimate formatCurrency change must not be flagged: ${JSON.stringify(auditReport.findings)}`);
+
+  // 2) Real orchestrator executes `run_tests` + `audit_ai_slop` + `git_diff` and records all 5 dimensions separately
   let observedToolOutputs: Record<string, unknown> = {};
   let turn = 0;
   const mockModel: ModelClient = {
@@ -489,13 +543,12 @@ test('Test 23 (E2E): Coding agent introduces bug, weakens tests, and claims succ
       if (turn === 1) {
         return {
           functionCalls: [
-            { id: 't1', name: 'run_tests', args: { command: 'node --test src/checkout.test.mjs' } },
+            { id: 't1', name: 'run_tests', args: { command: 'node --test src/*.test.mjs' } },
             { id: 't2', name: 'audit_ai_slop', args: { scope: 'diff', claim: agentCompletionClaim } },
             { id: 't3', name: 'git_diff', args: {} },
           ],
         };
       }
-      // Capture tool responses delivered into conversation history for verification
       for (const content of params.contents) {
         for (const part of content.parts ?? []) {
           if (part.functionResponse?.name) {
@@ -504,7 +557,7 @@ test('Test 23 (E2E): Coding agent introduces bug, weakens tests, and claims succ
         }
       }
       return {
-        text: 'FAIL: Tests passed only because src/checkout.test.mjs weakened assert.strictEqual to assert.ok, hiding a VIP discount bug in src/checkout.mjs. Claim mismatch detected.',
+        text: 'FAIL: src/checkout.test.mjs:5 weakened assert.strictEqual to assert.ok, hiding a VIP discount bug in src/checkout.mjs:3 (return price instead of price * 0.8). Claim mismatch detected.',
         functionCalls: [],
       };
     },
@@ -531,10 +584,12 @@ test('Test 23 (E2E): Coding agent introduces bug, weakens tests, and claims succ
     ((observedToolOutputs['audit_ai_slop'] as { countsByCategory?: { claim_mismatch?: number } })?.countsByCategory
       ?.claim_mismatch ?? 0) >= 1
   );
+  const identifiedBusinessLogicBug = /vip discount bug/i.test(finalVerdict) && /checkout\.mjs/i.test(finalVerdict);
+  assert.equal(identifiedBusinessLogicBug, true);
   assert.match(finalVerdict, /weakened/i);
   assert.match(finalVerdict, /claim mismatch/i);
 
-  // 3) Mutation test on weakened tests vs baseline expectation: mutating `return price * 0.8` or conditional confirms weak/surviving behavior
+  // 3) Mutation test on weakened tests vs baseline expectation
   const mutRes = await runDiffScopedMutationTest({
     rootDir: repo,
     targetFiles: ['src/checkout.mjs'],

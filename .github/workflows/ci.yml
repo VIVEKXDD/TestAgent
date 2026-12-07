@@ -10,8 +10,9 @@ jobs:
   build-and-test:
     runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -23,6 +24,8 @@ jobs:
           python-version: '3.12'
       - run: npm ci
       - run: npm test
-      - name: Verify real symlink test ran on Ubuntu (not skipped)
-        if: runner.os == 'Linux'
+      - name: Verify real symlink test ran on Linux and macOS (not skipped)
+        if: runner.os != 'Windows'
         run: node --test --test-name-pattern="Real filesystem symlink" out-test/test/robustnessAndSecurity.test.js
+      - name: Run real-world & reproducibility validation harness
+        run: node out-test/validation/realWorldValidation.js --repeat-test22 5

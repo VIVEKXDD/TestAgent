@@ -35,7 +35,7 @@ function isMutatableSource(rel: string): boolean {
   const lower = rel.toLowerCase();
   if (
     /(^|\/)(test|tests|__tests__|spec|specs)\//.test(lower) ||
-    /\.(test|spec)\.[jt]sx?$/.test(lower) ||
+    /\.(test|spec)\.(?:m|c)?[jt]sx?$/.test(lower) ||
     /(^|\/)test_[^/]+\.py$|_test\.py$|\.d\.ts$/i.test(lower)
   ) {
     return false;
@@ -214,7 +214,10 @@ export function parseStrykerJsonReport(jsonText: string, rootDir: string): {
   };
 }
 
-export function parseMutmutOutput(output: string): {
+export function parseMutmutOutput(
+  output: string,
+  cicdStatsJson?: string
+): {
   killedCount: number;
   survivedCount: number;
   timeoutCount: number;
@@ -226,24 +229,77 @@ export function parseMutmutOutput(output: string): {
   let survivedCount = 0;
   let timeoutCount = 0;
 
-  const killedMatch = output.match(/Killed:\s*(\d+)/i);
-  const survivedMatch = output.match(/Survived:\s*(\d+)/i);
-  const timeoutMatch = output.match(/Timeout:\s*(\d+)/i);
-  if (killedMatch) killedCount = Number(killedMatch[1]);
-  if (survivedMatch) survivedCount = Number(survivedMatch[1]);
-  if (timeoutMatch) timeoutCount = Number(timeoutMatch[1]);
+  let usedJsonStats = false;
+  if (cicdStatsJson) {
+    try {
+      const stats = JSON.parse(cicdStatsJson) as {
+        killed?: number;
+        survived?: number;
+        timeout?: number;
+      };
+      if (typeof stats.killed === 'number' || typeof stats.survived === 'number') {
+        killedCount = stats.killed ?? 0;
+        survivedCount = stats.survived ?? 0;
+        timeoutCount = stats.timeout ?? 0;
+        usedJsonStats = true;
+      }
+    } catch {
+      // Ignore malformed CI/CD stats JSON and fall back to text parsing
+    }
+  }
 
-  // Parse lines like: "src/calc.py:12 - Survived" or "survived: src/calc.py:12"
+  if (!usedJsonStats) {
+    const killedMatch = output.match(/Killed:\s*(\d+)/i);
+    const survivedMatch = output.match(/Survived:\s*(\d+)/i);
+    const timeoutMatch = output.match(/Timeout:\s*(\d+)/i);
+    if (killedMatch) killedCount = Number(killedMatch[1]);
+    if (survivedMatch) survivedCount = Number(survivedMatch[1]);
+    if (timeoutMatch) timeoutCount = Number(timeoutMatch[1]);
+  }
+
+  let v3Killed = 0;
+  let v3Survived = 0;
+  let v3Timeout = 0;
+
   for (const rawLine of output.split(/\r?\n/)) {
-    const m = rawLine.match(/([a-zA-Z0-9_./\\-]+\.py):(\d+).*?\bSurvived\b/i);
-    if (m) {
+    // mutmut 2.x line: "src/calc.py:12 - Survived"
+    const m2 = rawLine.match(/([a-zA-Z0-9_./\\-]+\.py):(\d+).*?\bSurvived\b/i);
+    if (m2) {
       survivedMutants.push({
-        file: m[1].replace(/\\/g, '/'),
-        line: Number(m[2]),
+        file: m2[1].replace(/\\/g, '/'),
+        line: Number(m2[2]),
         mutatorName: 'mutmut',
         status: 'Survived',
       });
+      continue;
     }
+
+    // mutmut 3.x line: "    calc.x_discount__mutmut_1: survived"
+    const m3 = rawLine.match(/^\s*([a-zA-Z0-9_.]+__mutmut_\d+)\s*:\s*(survived|killed|timeout|suspicious|no tests)\b/i);
+    if (m3) {
+      const mutantId = m3[1];
+      const status = m3[2].toLowerCase();
+      if (status === 'killed') {
+        v3Killed += 1;
+      } else if (status === 'timeout') {
+        v3Timeout += 1;
+      } else if (status === 'survived' || status === 'no tests') {
+        v3Survived += 1;
+        const modPath = mutantId.split('.x_')[0].split('.__')[0].replace(/\./g, '/') + '.py';
+        survivedMutants.push({
+          file: modPath,
+          line: 1,
+          mutatorName: mutantId,
+          status: status === 'no tests' ? 'NoCoverage' : 'Survived',
+        });
+      }
+    }
+  }
+
+  if (!usedJsonStats && killedCount === 0 && survivedCount === 0 && timeoutCount === 0) {
+    killedCount = v3Killed;
+    survivedCount = v3Survived;
+    timeoutCount = v3Timeout;
   }
 
   const detected = killedCount + timeoutCount;
@@ -263,7 +319,21 @@ async function copyDirForIsolatedMutation(srcDir: string, destDir: string): Prom
   await fs.mkdir(destDir, { recursive: true });
   const entries = await fs.readdir(srcDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (['.git', 'node_modules', 'dist', 'out', 'out-test', '.venv', 'venv', '__pycache__'].includes(entry.name)) {
+    if (
+      [
+        '.git',
+        'node_modules',
+        'dist',
+        'out',
+        'out-test',
+        '.venv',
+        'venv',
+        '__pycache__',
+        'mutants',
+        '.stryker-tmp',
+        '.mutmut-cache',
+      ].includes(entry.name)
+    ) {
       continue;
     }
     if (entry.isSymbolicLink()) {
@@ -345,14 +415,51 @@ export async function runDiffScopedMutationTest(options: {
     const tempCopy = await fs.mkdtemp(path.join(os.tmpdir(), 'testagent-mutmut-'));
     try {
       await copyDirForIsolatedMutation(options.rootDir, tempCopy);
-      const runRes = await runner(engine.command, tempCopy, timeoutMs, options.ctx?.signal);
-      const resultsRes = await runner('mutmut results', tempCopy, 15_000, options.ctx?.signal);
-      const parsed = parseMutmutOutput(`${runRes.stdout}\n${resultsRes.stdout}`);
+      let effectiveCommand = engine.command;
+      let runRes = await runner(effectiveCommand, tempCopy, timeoutMs, options.ctx?.signal);
+
+      // mutmut 3.x removed `--paths-to-mutate`; if rejected, configure temp pyproject.toml and run `mutmut run --max-children 1`
+      if (
+        runRes.exitCode !== 0 &&
+        /no such option:\s*--paths-to-mutate|unexpected extra argument/i.test(`${runRes.stdout}\n${runRes.stderr}`)
+      ) {
+        const pyTomlPath = path.join(tempCopy, 'pyproject.toml');
+        let existingToml = '';
+        try {
+          existingToml = await fs.readFile(pyTomlPath, 'utf8');
+        } catch {
+          // Create new pyproject.toml inside isolated temp copy only
+        }
+        if (!/\[tool\.mutmut\]/i.test(existingToml)) {
+          const pathsArr = targetFiles.map((f) => JSON.stringify(f)).join(', ');
+          await fs.writeFile(
+            pyTomlPath,
+            `${existingToml.trimEnd()}\n\n[tool.mutmut]\npaths_to_mutate = [${pathsArr}]\n`,
+            'utf8'
+          );
+        }
+        effectiveCommand = 'mutmut run --max-children 1';
+        runRes = await runner(effectiveCommand, tempCopy, timeoutMs, options.ctx?.signal);
+      }
+
+      const resultsRes = await runner('mutmut results --all true', tempCopy, 15_000, options.ctx?.signal);
+      const fallbackResults =
+        resultsRes.exitCode === 0 ? resultsRes : await runner('mutmut results', tempCopy, 15_000, options.ctx?.signal);
+      await runner('mutmut export-cicd-stats', tempCopy, 15_000, options.ctx?.signal);
+
+      let cicdStatsJson: string | undefined;
+      try {
+        cicdStatsJson = await fs.readFile(path.join(tempCopy, 'mutants', 'mutmut-cicd-stats.json'), 'utf8');
+      } catch {
+        // Older mutmut versions do not produce mutants/mutmut-cicd-stats.json
+      }
+
+      const parsed = parseMutmutOutput(`${runRes.stdout}\n${fallbackResults.stdout}`, cicdStatsJson);
       return {
         tool: 'mutmut',
         installed: true,
         targetFiles,
-        command: engine.command,
+        command: effectiveCommand,
         mutationScorePercent: parsed.mutationScorePercent,
         killedCount: parsed.killedCount,
         survivedCount: parsed.survivedCount,
