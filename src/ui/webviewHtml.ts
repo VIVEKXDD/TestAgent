@@ -270,11 +270,29 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       text-decoration: underline;
     }
     .msg.assistant a.file-link {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 2px;
       cursor: pointer;
-      border-bottom: 1px dashed var(--vscode-textLink-foreground);
-    }
-    .msg.assistant a.file-link code {
+      padding: 0 5px;
+      border-radius: 4px;
+      background: var(--vscode-textCodeBlock-background, rgba(127, 127, 127, 0.16));
+      border: 1px solid var(--vscode-panel-border);
       color: var(--vscode-textLink-foreground);
+      font-family: var(--vscode-editor-font-family);
+      font-size: 0.92em;
+      text-decoration: none;
+    }
+    .msg.assistant a.file-link:hover {
+      border-color: var(--vscode-textLink-foreground);
+      text-decoration: none;
+    }
+    .msg.assistant a.file-link .file-name {
+      font-weight: 600;
+    }
+    .msg.assistant a.file-link .file-line {
+      opacity: 0.85;
+      font-size: 0.9em;
     }
     .msg.tool {
       font-family: var(--vscode-editor-font-family);

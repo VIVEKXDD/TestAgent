@@ -16,12 +16,17 @@ export function renderMarkdownToHtml(markdown: string): string {
     /^(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|cs|rb|php|json|ya?ml|toml|ini|md|txt|html|css|scss|sql|sh|xml|gradle|csproj|sln)$/i;
 
   const makeFileLink = (
-    labelHtml: string,
     filePath: string,
     startLine?: string,
-    endLine?: string
+    endLine?: string,
+    customLabelHtml?: string
   ): string => {
     const cleanFile = filePath.replace(/\\/g, '/');
+    const baseName = cleanFile.split('/').pop() || cleanFile;
+    const linePart = startLine
+      ? ` <span class="file-line">:${escapeHtml(startLine)}${endLine ? `-${escapeHtml(endLine)}` : ''}</span>`
+      : '';
+    const displayHtml = customLabelHtml ?? `<span class="file-name">${escapeHtml(baseName)}</span>${linePart}`;
     const title = startLine
       ? `Open ${cleanFile} at line ${startLine}`
       : `Open ${cleanFile}`;
@@ -29,7 +34,7 @@ export function renderMarkdownToHtml(markdown: string): string {
       `<a href="#" class="file-link" data-file="${escapeHtml(cleanFile)}"` +
       (startLine ? ` data-line="${escapeHtml(startLine)}"` : '') +
       (endLine ? ` data-end-line="${escapeHtml(endLine)}"` : '') +
-      ` title="${escapeHtml(title)}">${labelHtml}</a>`
+      ` title="${escapeHtml(title)}">${displayHtml}</a>`
     );
   };
 
@@ -48,7 +53,7 @@ export function renderMarkdownToHtml(markdown: string): string {
       if (fileMatch && FILE_EXT_RE.test(fileMatch[2]) && !code.includes('://')) {
         const startLine = fileMatch[3] || fileMatch[5];
         const endLine = fileMatch[4] || fileMatch[6];
-        return stash(makeFileLink(`<code>${code}</code>`, fileMatch[1], startLine, endLine));
+        return stash(makeFileLink(fileMatch[1], startLine, endLine));
       }
       return stash(`<code>${code}</code>`);
     });
@@ -69,7 +74,7 @@ export function renderMarkdownToHtml(markdown: string): string {
       } catch {
         // Keep rawPath if percent-decoding fails
       }
-      return stash(makeFileLink(label, decoded, lineMatch?.[1], lineMatch?.[2]));
+      return stash(makeFileLink(decoded, lineMatch?.[1], lineMatch?.[2], label));
     });
 
     text = text.replace(
@@ -84,8 +89,7 @@ export function renderMarkdownToHtml(markdown: string): string {
         if (!startLine && !hasSlash) {
           return full;
         }
-        const display = `${filePath}${startLine ? `:${startLine}${endLine ? `-${endLine}` : ''}` : ''}`;
-        return `${prefix}${stash(makeFileLink(display, filePath, startLine, endLine))}`;
+        return `${prefix}${stash(makeFileLink(filePath, startLine, endLine))}`;
       }
     );
 
