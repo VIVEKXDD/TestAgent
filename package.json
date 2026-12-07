@@ -1,9 +1,14 @@
 {
   "name": "multi-agent-coder",
-  "displayName": "TestAgent (Gemini Test & Diagnostics)",
-  "description": "Read-only Gemini test agent extension that runs tests, diagnoses failures, spawns parallel audit subagents, and reports codebase issues without modifying files.",
+  "displayName": "TestAgent (AI-Code Auditor & Test Diagnostics)",
+  "description": "Read-only VS Code test and AI-code sloppiness auditor with 0-10 scoring, Problems panel diagnostics, SARIF export, zero-AI scans, BYOK (Gemini/OpenAI-compatible), and local Ollama fallback.",
   "version": "0.1.0",
-  "publisher": "local-dev",
+  "publisher": "VIVEKXDD",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/VIVEKXDD/TestAgent.git"
+  },
   "engines": {
     "vscode": "^1.90.0"
   },
@@ -145,6 +150,7 @@
     }
   },
   "scripts": {
+    "vscode:prepublish": "npm run compile",
     "compile": "tsc --noEmit && node esbuild.config.mjs",
     "watch": "node esbuild.config.mjs --watch",
     "compile:tests": "tsc -p tsconfig.test.json",
