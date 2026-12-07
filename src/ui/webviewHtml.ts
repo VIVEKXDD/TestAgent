@@ -172,6 +172,45 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       background: var(--vscode-editor-background);
       border: 1px solid var(--vscode-panel-border);
       padding: 10px 12px;
+      position: relative;
+    }
+    .msg-actions {
+      display: flex;
+      justify-content: flex-end;
+      margin-top: 8px;
+      padding-top: 6px;
+      border-top: 1px solid var(--vscode-panel-border);
+    }
+    .copy-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      background: transparent;
+      color: var(--vscode-descriptionForeground, var(--vscode-foreground));
+      border: 1px solid transparent;
+      border-radius: 4px;
+      padding: 2px 6px;
+      font-size: 11px;
+      cursor: pointer;
+      opacity: 0.78;
+    }
+    .copy-btn:hover {
+      opacity: 1;
+      background: var(--vscode-toolbar-hoverBackground, rgba(127, 127, 127, 0.16));
+    }
+    .copy-btn.copied {
+      opacity: 1;
+      color: var(--vscode-testing-iconPassed);
+    }
+    .msg.assistant pre.md-pre {
+      position: relative;
+    }
+    .pre-copy-btn {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      background: var(--vscode-editor-background);
+      border: 1px solid var(--vscode-panel-border);
     }
     .msg.assistant h2, .msg.assistant h3, .msg.assistant h4, .msg.assistant h5 {
       margin: 10px 0 6px;
@@ -375,11 +414,61 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
 
     ${renderMarkdownToHtml.toString()}
 
+    const COPY_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"></path></svg>';
+    const CHECK_ICON_SVG = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.5L6.5 11.5L12.5 4.5"></path></svg>';
+
+    function copyToClipboard(text) {
+      vscode.postMessage({ type: 'copyText', text: text });
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+    }
+
+    function createCopyButton(getText, extraClass) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'copy-btn' + (extraClass ? ' ' + extraClass : '');
+      btn.title = 'Copy response';
+      btn.setAttribute('aria-label', 'Copy to clipboard');
+      btn.innerHTML = COPY_ICON_SVG;
+      let resetTimer = null;
+      btn.addEventListener('click', () => {
+        copyToClipboard(getText());
+        btn.classList.add('copied');
+        btn.innerHTML = CHECK_ICON_SVG + '<span>Copied</span>';
+        if (resetTimer) clearTimeout(resetTimer);
+        resetTimer = setTimeout(() => {
+          btn.classList.remove('copied');
+          btn.innerHTML = COPY_ICON_SVG;
+        }, 1500);
+      });
+      return btn;
+    }
+
+    function attachCopyControls(container, rawText) {
+      const preBlocks = container.querySelectorAll('pre.md-pre');
+      for (const pre of preBlocks) {
+        const codeEl = pre.querySelector('code');
+        const snippet = codeEl ? codeEl.textContent : pre.textContent;
+        pre.appendChild(createCopyButton(() => snippet || '', 'pre-copy-btn'));
+      }
+      const actions = document.createElement('div');
+      actions.className = 'msg-actions';
+      actions.appendChild(createCopyButton(() => rawText, ''));
+      container.appendChild(actions);
+    }
+
+    const initialWelcome = messagesEl.querySelector('.msg.assistant');
+    if (initialWelcome) {
+      attachCopyControls(initialWelcome, initialWelcome.textContent || '');
+    }
+
     function appendMessage(kind, text) {
       const div = document.createElement('div');
       div.className = 'msg ' + kind;
       if (kind === 'assistant') {
         div.innerHTML = renderMarkdownToHtml(text);
+        attachCopyControls(div, text);
       } else {
         div.textContent = text;
       }

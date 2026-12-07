@@ -84,6 +84,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         case 'auditLastChanges':
           await this.auditLastAgentChanges();
           break;
+        case 'copyText':
+          await vscode.env.clipboard.writeText(String(msg.text ?? ''));
+          break;
       }
     });
   }

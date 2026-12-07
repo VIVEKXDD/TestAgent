@@ -36,9 +36,11 @@ test('renderMarkdownToHtml escapes raw HTML and blocks unsafe javascript links',
   assert.match(html, /<a href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer">docs<\/a>/);
 });
 
-test('getWebviewHtml produces syntactically valid webview script', () => {
+test('getWebviewHtml produces syntactically valid webview script with copy button support', () => {
   const html = getWebviewHtml('test-nonce', 'vscode-webview://test');
   const match = html.match(/<script nonce="test-nonce">([\s\S]*?)<\/script>/);
   assert.ok(match, 'Expected webview script tag');
   assert.doesNotThrow(() => new vm.Script(match[1]));
+  assert.match(html, /createCopyButton/);
+  assert.match(html, /copyText/);
 });
