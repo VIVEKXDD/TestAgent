@@ -283,10 +283,21 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 
       this.lastAuditReport = audit;
       this.publishDiagnostics(folder.uri.fsPath, audit);
+      await this.view?.webview.postMessage({
+        type: 'score_update',
+        rating: {
+          score: audit.sloppiness.score,
+          cleanlinessScore: audit.sloppiness.cleanlinessScore,
+          label: audit.sloppiness.label,
+          meter: audit.sloppiness.meter,
+        },
+      });
 
       const lines: string[] = [
         `### Instant Local Audit Report (Zero-AI Scan — scope: \`${audit.effectiveScope}\`${diffBase ? `, base: \`${diffBase}\`` : ''})`,
         '',
+        `- **Sloppiness Score:** \`${audit.sloppiness.score.toFixed(1)} / 10\` (**${audit.sloppiness.label}**) — \`${audit.sloppiness.meter}\``,
+        `- **Code Cleanliness:** \`${audit.sloppiness.cleanlinessScore.toFixed(1)} / 10\``,
         `- **Detected Test Runner:** ${runner.detected ? `\`${runner.command}\` (${runner.framework})` : 'None detected'}`,
       ];
       if (runner.diagnosticScripts && runner.diagnosticScripts.length > 0) {
@@ -299,6 +310,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       lines.push(
         `- **Total Issues Flagged:** ${audit.totalFindings} (published to Problems panel${audit.suppressedCount ? `, ${audit.suppressedCount} suppressed` : ''})`
       );
+      if (audit.sloppiness.breakdown.length > 0) {
+        const topParts = audit.sloppiness.breakdown
+          .slice(0, 5)
+          .map((b) => `\`${b.category}\` (${b.count}, +${b.points})`);
+        lines.push(`- **Score Breakdown:** ${topParts.join(', ')}`);
+      }
       lines.push('');
 
       if (audit.findings.length === 0) {

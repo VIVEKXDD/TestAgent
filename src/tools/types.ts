@@ -10,11 +10,19 @@ export interface ApprovalRequest {
   details?: string;
 }
 
+export interface ScoreUpdatePayload {
+  score: number;
+  cleanlinessScore: number;
+  label: string;
+  meter: string;
+}
+
 export type AgentEvent =
   | { type: 'status'; message: string }
   | { type: 'tool_start'; agentId: string; toolName: string; args: Record<string, unknown> }
   | { type: 'tool_end'; agentId: string; toolName: string; ok: boolean; summary: string }
   | { type: 'subagent_update'; tasks: SubagentStatus[] }
+  | { type: 'score_update'; rating: ScoreUpdatePayload }
   | { type: 'assistant_message'; text: string };
 
 export interface SubagentStatus {

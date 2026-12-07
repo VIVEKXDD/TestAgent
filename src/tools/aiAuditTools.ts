@@ -15,6 +15,7 @@ import {
 import { runGit } from './gitTools.js';
 import { toWorkspaceRelative } from './pathUtils.js';
 import { analyzePythonWithAst } from './pythonAstAudit.js';
+import { computeSloppinessScore, type SloppinessRating } from './sloppinessScore.js';
 import { analyzeJsTsWithAst } from './tsAstAudit.js';
 import type { ToolDefinition } from './types.js';
 
@@ -49,6 +50,7 @@ export interface AuditReport {
   truncationWarning?: string;
   suppressedCount: number;
   totalFindings: number;
+  sloppiness: SloppinessRating;
   countsByCategory: Record<AuditCategory, number>;
   findings: AuditFinding[];
 }
@@ -1082,6 +1084,8 @@ export async function auditWorkspaceForAiSlop(
     ? `Walk cap reached: inspected ${absFiles.length} of ~${walkRes.totalDiscoveredFiles} files (results are partial).`
     : undefined;
 
+  const sloppiness = computeSloppinessScore(findings, scannedFiles, walkRes.truncated);
+
   return {
     effectiveScope,
     scannedFiles,
@@ -1090,6 +1094,7 @@ export async function auditWorkspaceForAiSlop(
     ...(truncationWarning ? { truncationWarning } : {}),
     suppressedCount,
     totalFindings: findings.length,
+    sloppiness,
     countsByCategory,
     findings: findings.slice(0, 120),
   };
@@ -1136,6 +1141,15 @@ export function createAiAuditTools(): ToolDefinition[] {
         scope,
         claim,
         verifyRegistry,
+      });
+      ctx.onEvent?.({
+        type: 'score_update',
+        rating: {
+          score: report.sloppiness.score,
+          cleanlinessScore: report.sloppiness.cleanlinessScore,
+          label: report.sloppiness.label,
+          meter: report.sloppiness.meter,
+        },
       });
       return { ...report };
     },

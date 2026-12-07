@@ -11,6 +11,11 @@ export interface SarifLog {
         informationUri: string;
       };
     };
+    properties?: {
+      sloppinessScore: number;
+      cleanlinessScore: number;
+      ratingLabel: string;
+    };
     results: Array<{
       ruleId: string;
       level: 'error' | 'warning' | 'note';
@@ -43,6 +48,11 @@ export function toSarifReport(report: AuditReport, version = '0.1.0'): SarifLog 
             version,
             informationUri: 'https://github.com/VIVEKXDD/TestAgent',
           },
+        },
+        properties: {
+          sloppinessScore: report.sloppiness.score,
+          cleanlinessScore: report.sloppiness.cleanlinessScore,
+          ratingLabel: report.sloppiness.label,
         },
         results: report.findings.map((f) => ({
           ruleId: f.category,

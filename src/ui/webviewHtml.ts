@@ -116,6 +116,35 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       white-space: nowrap;
       align-self: center;
     }
+    .score-banner {
+      display: none;
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--vscode-panel-border);
+      background: var(--vscode-editorWidget-background);
+      font-size: 11px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .score-banner.visible { display: flex; }
+    .score-pill {
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 10px;
+      font-size: 11px;
+    }
+    .score-pill.good {
+      background: rgba(46, 160, 67, 0.22);
+      color: var(--vscode-testing-iconPassed);
+    }
+    .score-pill.warn {
+      background: rgba(210, 153, 34, 0.24);
+      color: var(--vscode-editorWarning-foreground);
+    }
+    .score-pill.bad {
+      background: rgba(248, 81, 73, 0.22);
+      color: var(--vscode-testing-iconFailed);
+    }
     .messages {
       flex: 1;
       overflow-y: auto;
@@ -289,6 +318,11 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     <button id="quickParallelBtn">Parallel Issue Audit</button>
   </div>
 
+  <div id="scoreBanner" class="score-banner">
+    <span id="scoreText">Sloppiness: --/10</span>
+    <span id="scorePill" class="score-pill good">--</span>
+  </div>
+
   <div id="subagentsPanel" class="subagents">
     <div class="subagents-title">Parallel Audit Subagents</div>
     <div id="subagentsList"></div>
@@ -328,6 +362,9 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     const statusDot = document.getElementById('statusDot');
     const statusText = document.getElementById('statusText');
     const providerSelect = document.getElementById('providerSelect');
+    const scoreBanner = document.getElementById('scoreBanner');
+    const scoreText = document.getElementById('scoreText');
+    const scorePill = document.getElementById('scorePill');
     const subagentsPanel = document.getElementById('subagentsPanel');
     const subagentsList = document.getElementById('subagentsList');
     const approvalCard = document.getElementById('approvalCard');
@@ -376,6 +413,7 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     document.getElementById('newChatBtn').addEventListener('click', () => {
       messagesEl.innerHTML = '';
       subagentsPanel.classList.remove('visible');
+      scoreBanner.classList.remove('visible');
       appendMessage('assistant', 'Started a new chat session.');
       vscode.postMessage({ type: 'newChat' });
     });
@@ -476,6 +514,13 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       } else if (msg.type === 'tool_end') {
         // Keep chat clean: only update live status instead of printing every file/tool step.
         statusText.textContent = msg.ok ? 'Thinking...' : 'Checking issue...';
+      } else if (msg.type === 'score_update' && msg.rating) {
+        const s = Number(msg.rating.score || 0);
+        const clean = Number(msg.rating.cleanlinessScore != null ? msg.rating.cleanlinessScore : (10 - s));
+        scoreText.textContent = 'Sloppiness: ' + s.toFixed(1) + '/10 | Cleanliness: ' + clean.toFixed(1) + '/10';
+        scorePill.textContent = msg.rating.label || 'Rated';
+        scorePill.className = 'score-pill ' + (s < 2.5 ? 'good' : (s < 5.0 ? 'warn' : 'bad'));
+        scoreBanner.classList.add('visible');
       } else if (msg.type === 'subagent_update') {
         subagentsPanel.classList.add('visible');
         subagentsList.innerHTML = '';

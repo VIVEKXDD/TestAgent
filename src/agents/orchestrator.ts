@@ -31,7 +31,7 @@ Strict Rules:
 - Read files directly before citing code or line numbers; never guess file contents or test results.
 - Batch independent read/search calls in a single turn whenever possible to save API calls.
 - If detect_test_runner reports detected=false and topLevelFiles has no test files, report that clearly instead of looping over searches.
-- Organize your final reply as a clear Test & Issues Report (Status, Tests Run, Issues Found in Codebase, Recommended Fixes for the Developer).`;
+- Organize your final reply as a clear Test & Issues Report (Sloppiness Score out of 10 from audit_ai_slop if run, Status, Tests Run, Issues Found in Codebase, Recommended Fixes for the Developer).`;
 
 export class CodingOrchestrator {
   private history: Content[] = [];
