@@ -26,6 +26,7 @@
     "onCommand:multiAgentCoder.runAndReportTests",
     "onCommand:multiAgentCoder.auditLastChanges",
     "onCommand:multiAgentCoder.diffCoverage",
+    "onCommand:multiAgentCoder.detectFlakyTests",
     "onCommand:multiAgentCoder.exportSarif",
     "onCommand:multiAgentCoder.clearDiagnostics",
     "onCommand:multiAgentCoder.gitSummary"
@@ -74,6 +75,10 @@
       {
         "command": "multiAgentCoder.diffCoverage",
         "title": "TestAgent: Check Changed-Code Coverage"
+      },
+      {
+        "command": "multiAgentCoder.detectFlakyTests",
+        "title": "TestAgent: Detect Flaky Tests (Repeat Runs)"
       },
       {
         "command": "multiAgentCoder.exportSarif",

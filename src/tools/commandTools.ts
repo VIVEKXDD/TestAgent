@@ -32,12 +32,14 @@ export async function runShellCommand(
   signal?: AbortSignal
 ): Promise<CommandResult> {
   const startedAt = Date.now();
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
   return new Promise((resolve) => {
     const child = spawn(command, {
       cwd,
       shell: true,
       windowsHide: true,
-      env: process.env,
+      env: childEnv,
     });
 
     let stdout = '';

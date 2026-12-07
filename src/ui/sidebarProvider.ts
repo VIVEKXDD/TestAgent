@@ -7,6 +7,7 @@ import { resolveProvider, type ProviderMode } from '../llm/providerFactory.js';
 import { auditWorkspaceForAiSlop, type AuditReport } from '../tools/aiAuditTools.js';
 import { detectTestCommand } from '../tools/commandTools.js';
 import { computeDiffCoverage } from '../tools/diffCoverage.js';
+import { detectFlakyTests } from '../tools/flakyTestDetector.js';
 import { runGit } from '../tools/gitTools.js';
 import { assertNoSymlinkEscape, resolveSafePath } from '../tools/pathUtils.js';
 import { toSarifReport } from '../tools/sarifExport.js';
@@ -341,6 +342,68 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
               }${fnPart}${brPart}`
             );
           }
+        }
+      }
+
+      await this.view?.webview.postMessage({
+        type: 'assistant_message',
+        text: lines.join('\n'),
+      });
+    } catch (err: unknown) {
+      await this.view?.webview.postMessage({
+        type: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  async runFlakyTestCheck(): Promise<void> {
+    await vscode.commands.executeCommand('multiAgentCoder.sidebar.focus');
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder) {
+      await this.view?.webview.postMessage({
+        type: 'error',
+        message: 'Open a project folder in VS Code first so TestAgent has a workspace.',
+      });
+      return;
+    }
+
+    await this.view?.webview.postMessage({ type: 'status', message: 'Running flaky test check...' });
+    try {
+      const report = await detectFlakyTests({
+        rootDir: folder.uri.fsPath,
+        runs: 3,
+        ctx: {
+          rootDir: folder.uri.fsPath,
+          agentId: 'flaky-check',
+          requestApproval: (req) => this.requestApproval(req),
+          onEvent: (event) => {
+            void this.view?.webview.postMessage(event);
+          },
+        },
+      });
+
+      if ('error' in report) {
+        await this.view?.webview.postMessage({ type: 'error', message: report.error });
+        return;
+      }
+
+      const lines: string[] = [
+        `### Flaky Test Report (\`${report.command}\` — ${report.runsExecuted} runs)`,
+        '',
+        `- **Pass / Fail:** ${report.passCount} passed, ${report.failCount} failed (${report.overallFailureRatePercent}% failure rate)`,
+        `- **Status:** ${report.isFlaky ? '**FLAKY BEHAVIOR DETECTED**' : 'Consistent across runs'}`,
+      ];
+      if (report.flakyTests.length > 0) {
+        lines.push('', '#### Inconsistent Tests');
+        for (const ft of report.flakyTests) {
+          lines.push(`- \`${ft.name}\`: failed ${ft.failures}/${ft.totalRuns} runs (${ft.failureRatePercent}%)`);
+        }
+      }
+      if (report.smells.length > 0) {
+        lines.push('', '#### Timing & Non-Determinism Smells');
+        for (const s of report.smells.slice(0, 20)) {
+          lines.push(`- \`${s.file}:${s.line}\` [${s.kind}]: ${s.message}`);
         }
       }
 
