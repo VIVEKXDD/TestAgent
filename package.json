@@ -27,6 +27,7 @@
     "onCommand:multiAgentCoder.auditLastChanges",
     "onCommand:multiAgentCoder.diffCoverage",
     "onCommand:multiAgentCoder.detectFlakyTests",
+    "onCommand:multiAgentCoder.runMutationTests",
     "onCommand:multiAgentCoder.exportSarif",
     "onCommand:multiAgentCoder.clearDiagnostics",
     "onCommand:multiAgentCoder.gitSummary"
@@ -79,6 +80,10 @@
       {
         "command": "multiAgentCoder.detectFlakyTests",
         "title": "TestAgent: Detect Flaky Tests (Repeat Runs)"
+      },
+      {
+        "command": "multiAgentCoder.runMutationTests",
+        "title": "TestAgent: Run Mutation Tests on Changed Files"
       },
       {
         "command": "multiAgentCoder.exportSarif",

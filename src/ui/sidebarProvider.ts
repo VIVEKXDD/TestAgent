@@ -8,6 +8,7 @@ import { auditWorkspaceForAiSlop, type AuditReport } from '../tools/aiAuditTools
 import { detectTestCommand } from '../tools/commandTools.js';
 import { computeDiffCoverage } from '../tools/diffCoverage.js';
 import { detectFlakyTests } from '../tools/flakyTestDetector.js';
+import { runDiffScopedMutationTest } from '../tools/mutationTesting.js';
 import { runGit } from '../tools/gitTools.js';
 import { assertNoSymlinkEscape, resolveSafePath } from '../tools/pathUtils.js';
 import { toSarifReport } from '../tools/sarifExport.js';
@@ -405,6 +406,69 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         for (const s of report.smells.slice(0, 20)) {
           lines.push(`- \`${s.file}:${s.line}\` [${s.kind}]: ${s.message}`);
         }
+      }
+
+      await this.view?.webview.postMessage({
+        type: 'assistant_message',
+        text: lines.join('\n'),
+      });
+    } catch (err: unknown) {
+      await this.view?.webview.postMessage({
+        type: 'error',
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  async runMutationTestCheck(): Promise<void> {
+    await vscode.commands.executeCommand('multiAgentCoder.sidebar.focus');
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    if (!folder) {
+      await this.view?.webview.postMessage({
+        type: 'error',
+        message: 'Open a project folder in VS Code first so TestAgent has a workspace.',
+      });
+      return;
+    }
+
+    await this.view?.webview.postMessage({ type: 'status', message: 'Running diff-scoped mutation test...' });
+    try {
+      const report = await runDiffScopedMutationTest({
+        rootDir: folder.uri.fsPath,
+        ctx: {
+          rootDir: folder.uri.fsPath,
+          agentId: 'mutation',
+          requestApproval: (req) => this.requestApproval(req),
+        },
+      });
+
+      if ('error' in report) {
+        await this.view?.webview.postMessage({ type: 'error', message: report.error });
+        return;
+      }
+
+      const lines: string[] = [
+        `### Diff-Scoped Mutation Test Report (\`${report.tool}\`)`,
+        '',
+        `- **Target Files:** ${report.targetFiles.length > 0 ? report.targetFiles.map((f) => `\`${f}\``).join(', ') : 'None'}`,
+      ];
+      if (!report.installed) {
+        lines.push(`- **Status:** ${report.note || 'Mutation engine not installed.'}`);
+      } else if (report.mutationScorePercent !== null) {
+        lines.push(`- **Mutation Score:** \`${report.mutationScorePercent}%\``);
+        lines.push(
+          `- **Mutants:** ${report.killedCount} killed, ${report.survivedCount} survived, ${report.noCoverageCount} uncovered, ${report.timeoutCount} timed out`
+        );
+        if (report.survivedMutants.length > 0) {
+          lines.push('', '#### Survived / Uncovered Mutants');
+          for (const m of report.survivedMutants.slice(0, 30)) {
+            lines.push(
+              `- \`${m.file}:${m.line}\` **[${m.status}]** \`${m.mutatorName}\`${m.replacement ? ` (replacement: \`${m.replacement}\`)` : ''}`
+            );
+          }
+        }
+      } else if (report.note) {
+        lines.push(`- **Note:** ${report.note}`);
       }
 
       await this.view?.webview.postMessage({

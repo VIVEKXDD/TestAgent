@@ -39,6 +39,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('multiAgentCoder.detectFlakyTests', async () => {
       await sidebarProvider.runFlakyTestCheck();
     }),
+    vscode.commands.registerCommand('multiAgentCoder.runMutationTests', async () => {
+      await sidebarProvider.runMutationTestCheck();
+    }),
     vscode.commands.registerCommand('multiAgentCoder.exportSarif', async () => {
       await sidebarProvider.exportLastAuditAsSarif();
     }),

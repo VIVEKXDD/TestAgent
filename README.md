@@ -15,7 +15,10 @@ Users can run **Audit Last Changes / Full Repo Scan** with **zero AI calls**, **
   - Create a `.testagentignore` file in your repo root (supports path prefixes and `rule:<category>` entries).
   - Add inline `// testagent-ignore <rule> -- <reason>` or `# testagent-ignore <rule> -- <reason>` comments (high-severity rules require an explicit `-- reason` or they will not be suppressed).
   - Configure `multiAgentCoder.disabledRules` in VS Code Settings. Suppressed counts are always shown in the audit summary.
-- **Run Tests & Diagnose Failures** (`detect_test_runner`, `run_tests`, `run_command`): Auto-detects npm/vitest/jest, pytest, cargo, go, Maven, Gradle, .NET, Ruby, PHP, and monorepos.
+- **Run Tests & Diagnose Failures** (`detect_test_runner`, `run_tests`, `run_command`): Auto-detects npm/vitest/jest, Playwright, pytest, cargo, go, Maven, Gradle, .NET, Ruby, PHP, and monorepos.
+- **Changed-Code Diff Coverage (`check_diff_coverage`):** Intersects `git diff` hunks with LCOV / Istanbul coverage reports to highlight exact uncovered lines, branches, and functions in newly changed code (plus coverage regression vs base).
+- **Flaky Test Detector (`detect_flaky_tests`):** Re-runs tests repeatedly to surface intermittent failures, failure rates, order-dependent failures, and static timing/randomness smells.
+- **Diff-Scoped Mutation Testing (`run_mutation_test`):** Integrates Stryker (JS/TS) and `mutmut` (Python, run inside an isolated temp copy) strictly on changed files to catch weak tests where mutants survive.
 - **Security Architecture & Prompt-Injection Warnings:**
   - Read-only toolset (no file-edit or commit tools exposed to TestAgent) plus explicit human approval for `run_command` (never auto-approved by file contents).
   - Includes pattern-based prompt-injection **detection and warning** on inspected files and test output (a helpful signal alongside the architectural read-only and approval boundaries).
