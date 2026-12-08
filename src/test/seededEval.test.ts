@@ -387,3 +387,33 @@ test('Self-audit on this TestAgent repository produces zero hallucinated depende
     `False positive vacuous tests on self: ${JSON.stringify(report.findings.filter((f) => f.category === 'vacuous_test'))}`
   );
 });
+
+test('Skips minified bundles and build cache dirs, and deduplicates repeated same-line findings', async () => {
+  const repo = path.join(tempRoot, 'minified-and-dedupe');
+  await fs.mkdir(path.join(repo, '.turbo', 'chunks'), { recursive: true });
+  await fs.mkdir(path.join(repo, 'public', 'chunks'), { recursive: true });
+  await fs.mkdir(path.join(repo, 'src'), { recursive: true });
+
+  // Build cache artifact & minified single-line chunk (like Turbopack 0cz1d0mv5g_q7.js)
+  await fs.writeFile(
+    path.join(repo, '.turbo', 'chunks', 'cache.js'),
+    'try { a(); } catch (e) {} try { b(); } catch (e) {}\n',
+    'utf8'
+  );
+  const bigMinified = Array.from({ length: 80 }, (_, idx) => `try{fn${idx}()}catch(e){}`).join(';');
+  await fs.writeFile(path.join(repo, 'public', 'chunks', '0cz1d0mv5g_q7.js'), bigMinified, 'utf8');
+  await fs.writeFile(path.join(repo, 'public', 'app.min.js'), 'try{x()}catch(e){}\n', 'utf8');
+
+  // Un-minified real source file with 3 identical empty catches on line 1
+  await fs.writeFile(
+    path.join(repo, 'src', 'multiCatch.ts'),
+    'export function f() { try { a(); } catch {} try { b(); } catch {} try { c(); } catch {} }\n',
+    'utf8'
+  );
+
+  const report = await auditWorkspaceForAiSlop(repo, { scope: 'full' });
+  assert.equal(report.findings.some((f) => f.file.includes('.turbo') || f.file.includes('0cz1d0mv5g_q7') || f.file.includes('app.min.js')), false);
+  const line1Findings = report.findings.filter((f) => f.file === 'src/multiCatch.ts' && f.line === 1);
+  assert.equal(line1Findings.length, 1, `Expected 1 deduplicated finding, got ${JSON.stringify(line1Findings)}`);
+  assert.match(line1Findings[0].message, /\(3x on this line\)/);
+});

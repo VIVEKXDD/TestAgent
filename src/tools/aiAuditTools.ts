@@ -70,10 +70,45 @@ const IGNORED_DIRS = new Set([
   'venv',
   '__pycache__',
   '.next',
+  '.nuxt',
+  '.output',
+  '.svelte-kit',
+  '.astro',
+  '.vercel',
+  '.netlify',
+  '.turbo',
+  '.cache',
+  '.parcel-cache',
+  '.vite',
+  '.open-next',
+  '.wrangler',
+  '.expo',
+  'storybook-static',
   'target',
   'build',
   'coverage',
 ]);
+
+function isMinifiedOrBundledFile(relPath: string, content: string, lines: string[]): boolean {
+  const lower = relPath.toLowerCase();
+  if (/(?:\.min|\.bundle|-bundle)\.(?:m|c)?[jt]s$/i.test(lower)) {
+    return true;
+  }
+  if (content.length <= 1024 || lines.length === 0) {
+    return false;
+  }
+  const avgLen = content.length / lines.length;
+  if (lines.length <= 6 && avgLen > 400) {
+    return true;
+  }
+  let maxLen = 0;
+  for (let i = 0; i < Math.min(lines.length, 50); i++) {
+    if (lines[i].length > maxLen) {
+      maxLen = lines[i].length;
+    }
+  }
+  return maxLen > 2000 && avgLen > 350;
+}
 
 const SEVERITY_RANK: Record<AuditFinding['severity'], number> = {
   high: 0,
@@ -1144,8 +1179,12 @@ export async function auditWorkspaceForAiSlop(
       const cached = FILE_ANALYSIS_CACHE.get(abs);
 
       const content = await fs.readFile(abs, 'utf8');
+      const lines = content.split(/\r?\n/);
+      if (isMinifiedOrBundledFile(rel, content, lines)) {
+        continue;
+      }
       rawTextByRel.set(rel, content);
-      fileContentsByRel.set(rel, content.split(/\r?\n/));
+      fileContentsByRel.set(rel, lines);
 
       if (checkCrossFileOnly && !checkDepsOnly) {
         const ast = analyzeJsTsWithAst(rel, content, { isTestFile: true });
@@ -1336,9 +1375,13 @@ export async function auditWorkspaceForAiSlop(
     }
   }
 
-  // Apply .testagentignore rule suppressions and inline `testagent-ignore` comments
+  // Apply .testagentignore rule suppressions and inline `testagent-ignore` comments,
+  // and deduplicate repeated identical findings on the same file:line:category:message.
   let suppressedCount = 0;
   const findings: AuditFinding[] = [];
+  const seenFindingIndex = new Map<string, number>();
+  const seenFindingCounts = new Map<string, number>();
+
   for (const f of rawFindings) {
     if (ignoreCfg.disabledRules.has(f.category)) {
       suppressedCount += 1;
@@ -1361,7 +1404,22 @@ export async function auditWorkspaceForAiSlop(
         }
       }
     }
-    findings.push(f);
+    const dedupeKey = `${f.category}|${f.file}|${f.line ?? 0}|${f.message}`;
+    const existingIdx = seenFindingIndex.get(dedupeKey);
+    if (existingIdx !== undefined) {
+      seenFindingCounts.set(dedupeKey, (seenFindingCounts.get(dedupeKey) ?? 1) + 1);
+      continue;
+    }
+    seenFindingIndex.set(dedupeKey, findings.length);
+    seenFindingCounts.set(dedupeKey, 1);
+    findings.push({ ...f });
+  }
+
+  for (const [key, count] of seenFindingCounts.entries()) {
+    if (count > 1) {
+      const idx = seenFindingIndex.get(key)!;
+      findings[idx].message += ` (${count}x on this line)`;
+    }
   }
 
   findings.sort((a, b) => SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity]);

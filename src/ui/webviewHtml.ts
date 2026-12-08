@@ -331,6 +331,7 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       display: inline-flex;
       align-items: baseline;
       gap: 2px;
+      white-space: nowrap;
       cursor: pointer;
       padding: 0 5px;
       border-radius: 4px;
