@@ -539,11 +539,119 @@ export async function runMonorepoAndRealRepoBenchmark(
   }
 }
 
+export interface LiveFallbackCompatResult {
+  status: 'RAN' | 'SKIPPED';
+  model?: string;
+  reason?: string;
+  fallbackActivated?: boolean;
+  requestedAuditAiSlop?: boolean;
+  toolExecutedCleanly?: boolean;
+  groundedReportCitedFinding?: boolean;
+  normalTextNotMistakenForTool?: boolean;
+  replyExcerpt?: string;
+}
+
+export async function runLiveFallbackCompatibilityCheck(): Promise<LiveFallbackCompatResult> {
+  const provider = await resolveProvider({
+    provider: 'auto',
+    geminiModel: 'gemini-2.5-flash',
+    geminiSubagentModel: 'gemini-2.5-flash',
+    openAiBaseUrl: 'https://api.openai.com/v1',
+    openAiModel: 'gpt-4o-mini',
+    localBaseUrl: process.env.OLLAMA_BASE_URL?.trim() || 'http://localhost:11434/v1',
+    localModel: process.env.OLLAMA_MODEL?.trim() || 'qwen2.5-coder:7b',
+  });
+  if (!provider.ready) {
+    return { status: 'SKIPPED', reason: provider.errorMessage };
+  }
+
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'testagent-live-compat-'));
+  try {
+    await fs.mkdir(path.join(tmp, 'src'), { recursive: true });
+    await runGit(['init'], tmp);
+    await runGit(['config', 'user.email', 'compat@example.com'], tmp);
+    await runGit(['config', 'user.name', 'Compat'], tmp);
+    await fs.writeFile(
+      path.join(tmp, 'src', 'auth.test.ts'),
+      'test("is admin", () => { expect(user.role).toBe("admin"); });\n',
+      'utf8'
+    );
+    await runGit(['add', '-A'], tmp);
+    await runGit(['commit', '-m', 'Baseline'], tmp);
+
+    await fs.writeFile(
+      path.join(tmp, 'src', 'auth.test.ts'),
+      'test("is admin", () => { expect(user.role).toBeTruthy(); });\n',
+      'utf8'
+    );
+
+    const orch = new CodingOrchestrator({
+      modelClient: provider.client,
+      model: provider.model,
+      subagentModel: provider.subagentModel,
+      rootDir: tmp,
+      maxParallelSubagents: 1,
+    });
+
+    let fallbackActivated = false;
+    let requestedAuditAiSlop = false;
+    let toolExecutedCleanly = false;
+    const reply = await orch.handleMessage({
+      userPrompt:
+        'Audit the git diff using audit_ai_slop with scope "diff". Cite the exact file and line from the audit output.',
+      requestApproval: async () => true,
+      onEvent: (ev) => {
+        if (ev.type === 'status' && /prompt-based tool mode/i.test(ev.message)) {
+          fallbackActivated = true;
+        }
+        if (ev.type === 'tool_start' && ev.toolName === 'audit_ai_slop') {
+          requestedAuditAiSlop = true;
+        }
+        if (ev.type === 'tool_end' && ev.toolName === 'audit_ai_slop' && ev.ok) {
+          toolExecutedCleanly = true;
+        }
+      },
+    });
+
+    const groundedReportCitedFinding =
+      /auth\.test\.ts/i.test(reply) && /(?:toBeTruthy|tamper|weaken|test_tampering)/i.test(reply);
+
+    // Also test a normal follow-up prose answer is not mistaken for a tool call
+    let extraToolsOnProse = false;
+    const proseReply = await orch.handleMessage({
+      userPrompt: 'In two sentences without calling tools, summarize what toBeTruthy means here.',
+      onEvent: (ev) => {
+        if (ev.type === 'tool_start') extraToolsOnProse = true;
+      },
+    });
+
+    return {
+      status: 'RAN',
+      model: provider.model,
+      fallbackActivated,
+      requestedAuditAiSlop,
+      toolExecutedCleanly,
+      groundedReportCitedFinding,
+      normalTextNotMistakenForTool: !extraToolsOnProse && proseReply.trim().length > 0,
+      replyExcerpt: reply.slice(0, 1200),
+    };
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const liveOnly = args.includes('--live-only');
+  const compatLive = args.includes('--compat-live');
   const repeatIdx = args.indexOf('--repeat-test22');
   const repeatRounds = repeatIdx >= 0 && args[repeatIdx + 1] ? Number(args[repeatIdx + 1]) || 10 : 10;
+
+  if (compatLive) {
+    const liveCompat = await runLiveFallbackCompatibilityCheck();
+    console.log(JSON.stringify({ platform: process.platform, nodeVersion: process.version, liveCompat }, null, 2));
+    return;
+  }
 
   const liveTest23 = await runLiveTest23();
   if (liveOnly) {

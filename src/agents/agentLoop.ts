@@ -1,5 +1,74 @@
-import type { Content, Part } from '@google/genai';
+import { Type, type Content, type Part, type Schema } from '@google/genai';
 import type { ModelClient, ToolContext, ToolDefinition } from '../tools/types.js';
+
+function stableStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((v) => stableStringify(v)).join(',')}]`;
+  }
+  const keys = Object.keys(value as Record<string, unknown>).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringify((value as Record<string, unknown>)[k])}`).join(',')}}`;
+}
+
+function validateToolArguments(
+  toolName: string,
+  args: Record<string, unknown>,
+  schema?: Schema
+): string | null {
+  if (!schema) {
+    return null;
+  }
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  for (const key of required) {
+    if (args[key] === undefined || args[key] === null) {
+      return `Invalid arguments for tool "${toolName}": missing required parameter "${key}".`;
+    }
+  }
+  const props = schema.properties ?? {};
+  for (const [key, propSchema] of Object.entries(props)) {
+    const val = args[key];
+    if (val === undefined || val === null) {
+      continue;
+    }
+    switch (propSchema.type) {
+      case Type.STRING:
+        if (typeof val !== 'string') {
+          return `Invalid arguments for tool "${toolName}": parameter "${key}" must be a string.`;
+        }
+        break;
+      case Type.BOOLEAN:
+        if (typeof val !== 'boolean') {
+          return `Invalid arguments for tool "${toolName}": parameter "${key}" must be a boolean.`;
+        }
+        break;
+      case Type.INTEGER:
+        if (typeof val !== 'number' || !Number.isInteger(val)) {
+          return `Invalid arguments for tool "${toolName}": parameter "${key}" must be an integer.`;
+        }
+        break;
+      case Type.NUMBER:
+        if (typeof val !== 'number' || !Number.isFinite(val)) {
+          return `Invalid arguments for tool "${toolName}": parameter "${key}" must be a number.`;
+        }
+        break;
+      case Type.ARRAY:
+        if (!Array.isArray(val)) {
+          return `Invalid arguments for tool "${toolName}": parameter "${key}" must be an array.`;
+        }
+        break;
+      case Type.OBJECT:
+        if (typeof val !== 'object' || Array.isArray(val)) {
+          return `Invalid arguments for tool "${toolName}": parameter "${key}" must be an object.`;
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  return null;
+}
 
 export interface RunAgentLoopParams {
   modelClient: ModelClient;
@@ -37,6 +106,9 @@ export async function runAgentLoop(params: RunAgentLoopParams): Promise<RunAgent
   let stepsUsed = 0;
   let toolCallsExecuted = 0;
   let finalText = '';
+  const succeededCallCounts = new Map<string, number>();
+  const toolFailures: string[] = [];
+  let consecutiveRepeatTurns = 0;
 
   while (stepsUsed < maxSteps) {
     if (params.toolContext.signal?.aborted) {
@@ -65,10 +137,12 @@ export async function runAgentLoop(params: RunAgentLoopParams): Promise<RunAgent
     }
 
     const responseParts: Part[] = [];
+    let allRepeatedInTurn = turn.functionCalls.length > 0;
     for (const call of turn.functionCalls) {
       const name = call.name ?? 'unknown_tool';
       const args = (call.args ?? {}) as Record<string, unknown>;
       const tool = toolMap.get(name);
+      const callSig = `${name}:${stableStringify(args)}`;
 
       params.toolContext.onEvent?.({
         type: 'tool_start',
@@ -81,22 +155,43 @@ export async function runAgentLoop(params: RunAgentLoopParams): Promise<RunAgent
       let ok = true;
       if (typeof args.__malformedJson === 'string') {
         ok = false;
+        allRepeatedInTurn = false;
         resultObj = {
           error: `Malformed JSON arguments for tool "${name}". Re-send valid JSON object arguments.`,
         };
       } else if (!tool) {
         ok = false;
+        allRepeatedInTurn = false;
         resultObj = { error: `Unknown tool: ${name}` };
+      } else if ((succeededCallCounts.get(callSig) ?? 0) >= 1) {
+        ok = false;
+        resultObj = {
+          error: `Repeated identical tool call "${name}" blocked to prevent an execution loop. Use the previous tool output to write your final response.`,
+        };
       } else {
-        try {
-          resultObj = await tool.execute(args, params.toolContext);
-          if (typeof resultObj.error === 'string') {
-            ok = false;
-          }
-        } catch (err: unknown) {
+        const schemaError = validateToolArguments(name, args, tool.declaration.parameters);
+        if (schemaError) {
           ok = false;
-          resultObj = { error: err instanceof Error ? err.message : String(err) };
+          allRepeatedInTurn = false;
+          resultObj = { error: schemaError };
+        } else {
+          allRepeatedInTurn = false;
+          try {
+            resultObj = await tool.execute(args, params.toolContext);
+            if (typeof resultObj.error === 'string') {
+              ok = false;
+            } else {
+              succeededCallCounts.set(callSig, (succeededCallCounts.get(callSig) ?? 0) + 1);
+            }
+          } catch (err: unknown) {
+            ok = false;
+            resultObj = { error: err instanceof Error ? err.message : String(err) };
+          }
         }
+      }
+
+      if (!ok && typeof resultObj.error === 'string') {
+        toolFailures.push(`${name}: ${resultObj.error}`);
       }
 
       toolCallsExecuted += 1;
@@ -118,9 +213,17 @@ export async function runAgentLoop(params: RunAgentLoopParams): Promise<RunAgent
     }
 
     contents.push({ role: 'user', parts: responseParts });
+    if (allRepeatedInTurn) {
+      consecutiveRepeatTurns += 1;
+      if (consecutiveRepeatTurns >= 2) {
+        break;
+      }
+    } else {
+      consecutiveRepeatTurns = 0;
+    }
   }
 
-  if (!finalText && stepsUsed >= maxSteps) {
+  if (!finalText && (stepsUsed >= maxSteps || consecutiveRepeatTurns >= 2)) {
     try {
       const summaryContents: Content[] = [
         ...contents,
@@ -128,7 +231,7 @@ export async function runAgentLoop(params: RunAgentLoopParams): Promise<RunAgent
           role: 'user',
           parts: [
             {
-              text: 'You reached the maximum step limit. Do not call any tools. Summarize all test results, errors, and issues found in the codebase so far.',
+              text: 'Do not call any more tools. Summarize all test results, tool errors, and issues found so far without claiming unverified success.',
             },
           ],
         },
@@ -149,7 +252,9 @@ export async function runAgentLoop(params: RunAgentLoopParams): Promise<RunAgent
     }
 
     if (!finalText) {
-      finalText = `Reached maximum step limit (${maxSteps}) after ${toolCallsExecuted} tool calls. Ask me to continue or summarize.`;
+      const failureNote =
+        toolFailures.length > 0 ? ` Failures encountered: ${toolFailures.slice(0, 3).join('; ')}` : '';
+      finalText = `Stopped after ${stepsUsed} step(s) and ${toolCallsExecuted} tool calls.${failureNote}`;
     }
   }
 

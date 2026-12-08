@@ -242,62 +242,104 @@ function contentsToPromptToolMessages(
   return messages;
 }
 
-function extractPromptToolCalls(text: string, tools: FunctionDeclaration[]): FunctionCall[] {
-  const allowed = new Set(tools.map((t) => t.name).filter((n): n is string => Boolean(n)));
+function parseToolCallArgs(rawArgs: unknown): Record<string, unknown> {
+  if (rawArgs === undefined || rawArgs === null) {
+    return {};
+  }
+  if (typeof rawArgs === 'string') {
+    const trimmed = rawArgs.trim();
+    if (!trimmed) return {};
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+      return { __malformedJson: rawArgs };
+    } catch {
+      return { __malformedJson: rawArgs };
+    }
+  }
+  if (typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+    return rawArgs as Record<string, unknown>;
+  }
+  return { __malformedJson: JSON.stringify(rawArgs) };
+}
+
+function extractPromptToolCalls(text: string, _tools: FunctionDeclaration[]): FunctionCall[] {
   const candidates: string[] = [];
   const fencedRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
   let m: RegExpExecArray | null;
   while ((m = fencedRegex.exec(text)) !== null) {
-    candidates.push(m[1].trim());
+    const inner = m[1].trim();
+    if (inner) candidates.push(inner);
   }
-  const trimmed = text.trim();
-  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-    candidates.push(trimmed);
-  } else {
-    const firstBrace = trimmed.indexOf('{');
-    const lastBrace = trimmed.lastIndexOf('}');
-    if (firstBrace >= 0 && lastBrace > firstBrace) {
-      candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
+
+  // Only inspect raw trimmed body or brace span when no fenced blocks yielded candidates
+  if (candidates.length === 0) {
+    const trimmed = text.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      candidates.push(trimmed);
+    } else {
+      const firstBrace = trimmed.indexOf('{');
+      const lastBrace = trimmed.lastIndexOf('}');
+      if (firstBrace >= 0 && lastBrace > firstBrace) {
+        const slice = trimmed.slice(firstBrace, lastBrace + 1);
+        // Only inspect embedded JSON in prose if it explicitly uses tool_calls / tool_call markers
+        if (/["']tool_calls?["']\s*:/.test(slice)) {
+          candidates.push(slice);
+        }
+      }
     }
   }
 
+  const allCalls: FunctionCall[] = [];
   for (const raw of candidates) {
     try {
       const parsed = JSON.parse(raw) as unknown;
-      const list = Array.isArray(parsed)
-        ? parsed
-        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { tool_calls?: unknown }).tool_calls)
-          ? ((parsed as { tool_calls: unknown[] }).tool_calls)
-          : parsed && typeof parsed === 'object' && (parsed as { tool_call?: unknown }).tool_call
-            ? [(parsed as { tool_call: unknown }).tool_call]
-            : parsed && typeof parsed === 'object' && typeof (parsed as { name?: unknown }).name === 'string'
-              ? [parsed]
-              : [];
+      let list: unknown[] = [];
+      let explicitEnvelope = false;
 
-      const calls: FunctionCall[] = [];
+      if (Array.isArray(parsed)) {
+        list = parsed;
+      } else if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        if (Array.isArray(obj.tool_calls)) {
+          list = obj.tool_calls;
+          explicitEnvelope = true;
+        } else if (obj.tool_call && typeof obj.tool_call === 'object') {
+          list = [obj.tool_call];
+          explicitEnvelope = true;
+        } else if (typeof obj.name === 'string' && ('arguments' in obj || 'args' in obj)) {
+          list = [obj];
+          explicitEnvelope = true;
+        }
+      }
+
+      if (!explicitEnvelope && list.length === 0) {
+        continue;
+      }
+
       for (let i = 0; i < list.length; i++) {
         const item = list[i] as Record<string, unknown> | undefined;
-        const name = typeof item?.name === 'string' ? item.name : typeof item?.tool === 'string' ? item.tool : '';
-        if (!name || !allowed.has(name)) continue;
-        const rawArgs = item?.arguments ?? item?.args ?? {};
-        const args =
-          rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
-            ? (rawArgs as Record<string, unknown>)
-            : {};
-        calls.push({
-          id: `fallback_call_${Date.now()}_${i}`,
+        if (!item || typeof item !== 'object') continue;
+        const name = typeof item.name === 'string' ? item.name : typeof item.tool === 'string' ? item.tool : '';
+        if (!name) continue;
+        // For array elements without explicit tool_calls wrapper, require arguments/args field
+        if (!explicitEnvelope && !('arguments' in item) && !('args' in item)) {
+          continue;
+        }
+        const args = parseToolCallArgs(item.arguments ?? item.args);
+        allCalls.push({
+          id: `fallback_call_${Date.now()}_${allCalls.length}`,
           name,
           args,
         });
       }
-      if (calls.length > 0) {
-        return calls;
-      }
     } catch {
-      // Try next JSON block
+      // Malformed JSON safely ignored and returned as text without crashing
     }
   }
-  return [];
+  return allCalls;
 }
 
 export class OpenAICompatibleModelClient implements ModelClient {
