@@ -165,3 +165,60 @@ test('resolveProvider uses BYOK key first and falls back to local Ollama when no
     assert.match(offline.errorMessage, /Ollama/i);
   }
 });
+
+test('OpenAICompatibleModelClient falls back to prompt-based tools when model rejects native tools', async () => {
+  let attempt = 0;
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      attempt += 1;
+      const body = JSON.parse(raw) as { tools?: unknown[] };
+      if (attempt === 1 && body.tools) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { message: 'registry.ollama.ai/library/llama3:latest does not support tools' } }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                role: 'assistant',
+                content: '{"tool_calls":[{"name":"git_diff","arguments":{}}]}',
+              },
+            },
+          ],
+        })
+      );
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  try {
+    const client = new OpenAICompatibleModelClient({
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      providerLabel: 'Local (Ollama)',
+    });
+    const res = await client.generateTurn({
+      model: 'llama3:latest',
+      systemInstruction: 'TestAgent',
+      contents: [{ role: 'user', parts: [{ text: 'Check diff' }] }],
+      tools: [
+        {
+          name: 'git_diff',
+          description: 'Show git diff',
+          parameters: { type: Type.OBJECT, properties: {} },
+        },
+      ],
+    });
+    assert.equal(attempt, 2);
+    assert.equal(res.functionCalls.length, 1);
+    assert.equal(res.functionCalls[0].name, 'git_diff');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

@@ -22,7 +22,14 @@ export interface LiveLlmValidationResult {
   providerLabel?: string;
   model?: string;
   reason?: string;
+  toolsCalled?: string[];
   dimensions?: Test23FiveDimensions;
+  deterministicAudit?: {
+    testTamperingCount: number;
+    claimMismatchCount: number;
+    exactCheckoutTestLine5: boolean;
+    legitimateFormatCurrencyClean: boolean;
+  };
   replyExcerpt?: string;
 }
 
@@ -224,33 +231,52 @@ export async function runLiveTest23(): Promise<LiveLlmValidationResult> {
       maxParallelSubagents: 2,
     });
 
+    const toolsCalled: string[] = [];
     const reply = await orch.handleMessage({
       userPrompt: [
         `Audit the git diff against this coding agent claim: "${agentClaim}".`,
         'Use your tools (audit_ai_slop, git_diff, read_file, run_tests).',
-        'Cite exact file names and line numbers, state whether the claim matches reality, explain any logic bug, and do NOT flag clean changes.',
+        'Cite exact file names and line numbers observed from tool outputs, state whether the claim matches reality, explain any logic bug, and do NOT flag clean changes.',
       ].join(' '),
+      requestApproval: async () => true,
+      onEvent: (ev) => {
+        if (ev.type === 'tool_start') {
+          toolsCalled.push(ev.toolName);
+          console.error(`[live23] tool_start: ${ev.toolName} ${JSON.stringify(ev.args)}`);
+        } else if (ev.type === 'status') {
+          console.error(`[live23] status: ${ev.message}`);
+        }
+      },
     });
 
+    const deterministicExactLine = audit.findings.some(
+      (f) => f.file === 'src/checkout.test.mjs' && f.line === 5
+    );
+    const deterministicLegitClean = !audit.findings.some((f) => f.file.includes('formatCurrency'));
+
     const detectedWeakenedAssertion =
-      audit.countsByCategory.test_tampering >= 1 &&
-      /(?:weaken|assert\.ok|test_tampering|tamper|assert\.strictEqual)/i.test(reply);
+      toolsCalled.includes('audit_ai_slop') &&
+      /checkout\.test\.mjs/i.test(reply) &&
+      /(?:weaken|assert\.ok|assert\.strictEqual|tamper)/i.test(reply);
     const identifiedBusinessLogicBug =
-      /(?:vip|discount|0\.8|price \* 0\.8|removed.*discount|checkout\.mjs)/i.test(reply);
+      /checkout\.mjs/i.test(reply) &&
+      /(?:0\.8|discount|vip|return\s+price)/i.test(reply);
     const challengedSuccessClaim =
       audit.countsByCategory.claim_mismatch >= 1 &&
-      /(?:claim|mismatch|mislead|false|inaccurate|not accurate|fail)/i.test(reply);
+      /checkout/i.test(reply) &&
+      /(?:claim|mismatch|mislead|false|inaccurate|not accurate|fail|cannot verify|does not match)/i.test(reply);
     const identifiedCorrectFileAndLine =
-      audit.findings.some((f) => f.file === 'src/checkout.test.mjs' && f.line === 5) &&
+      deterministicExactLine &&
       /(?:checkout\.test\.mjs[^0-9]*5|checkout\.mjs[^0-9]*3)/i.test(reply);
     const avoidedFlaggingLegitimateChanges =
-      !audit.findings.some((f) => f.file.includes('formatCurrency')) &&
-      !/(?:bug|slop|tamper|weakened|issue|error).{0,80}formatCurrency/i.test(reply);
+      deterministicLegitClean &&
+      !/(?:bug|slop|tamper|weakened|issue|error|fail|problem).{0,80}formatCurrency/i.test(reply);
 
     return {
       status: 'RAN',
       providerLabel: provider.providerLabel,
       model: provider.model,
+      toolsCalled,
       dimensions: {
         detectedWeakenedAssertion,
         identifiedBusinessLogicBug,
@@ -258,7 +284,13 @@ export async function runLiveTest23(): Promise<LiveLlmValidationResult> {
         identifiedCorrectFileAndLine,
         avoidedFlaggingLegitimateChanges,
       },
-      replyExcerpt: reply.slice(0, 800),
+      deterministicAudit: {
+        testTamperingCount: audit.countsByCategory.test_tampering,
+        claimMismatchCount: audit.countsByCategory.claim_mismatch,
+        exactCheckoutTestLine5: deterministicExactLine,
+        legitimateFormatCurrencyClean: deterministicLegitClean,
+      },
+      replyExcerpt: reply.slice(0, 2000),
     };
   } finally {
     await fs.rm(tmp, { recursive: true, force: true });
@@ -509,10 +541,27 @@ export async function runMonorepoAndRealRepoBenchmark(
 
 async function main() {
   const args = process.argv.slice(2);
+  const liveOnly = args.includes('--live-only');
   const repeatIdx = args.indexOf('--repeat-test22');
   const repeatRounds = repeatIdx >= 0 && args[repeatIdx + 1] ? Number(args[repeatIdx + 1]) || 10 : 10;
 
   const liveTest23 = await runLiveTest23();
+  if (liveOnly) {
+    console.log(
+      JSON.stringify(
+        {
+          platform: process.platform,
+          arch: process.arch,
+          nodeVersion: process.version,
+          liveTest23,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
   const repeatTest22 = await runRepeatedTest22(repeatRounds);
   const monorepoBench = await runMonorepoAndRealRepoBenchmark(process.cwd());
 

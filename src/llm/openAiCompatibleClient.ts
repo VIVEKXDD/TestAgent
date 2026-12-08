@@ -185,10 +185,126 @@ interface ChatCompletionResponse {
   };
 }
 
+function contentsToPromptToolMessages(
+  systemInstruction: string,
+  contents: Content[],
+  tools: FunctionDeclaration[]
+): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
+  const toolSpecLines = tools.map((t) => {
+    const props = Object.keys((t.parameters?.properties as Record<string, unknown> | undefined) ?? {});
+    return `- ${t.name}(${props.join(', ')}): ${t.description ?? ''}`.slice(0, 220);
+  });
+
+  const hasToolOutputsYet = contents.some((c) =>
+    (c.parts ?? []).some((p) => Boolean(p.functionResponse))
+  );
+
+  const augmentedSystem = [
+    systemInstruction,
+    '',
+    'IMPORTANT TOOL PROTOCOL (this model does not use native tool schemas):',
+    'Available read/audit tools:',
+    ...toolSpecLines,
+    '',
+    hasToolOutputsYet
+      ? 'You already received real tool outputs below. Now verify exact filenames/line numbers ONLY from those tool outputs (or emit another {"tool_calls":[...]} JSON block if you still need read_file / git_diff). Do NOT invent any filename you did not observe.'
+      : 'CRITICAL: Do NOT write any report or invent filenames yet. Your response MUST be ONLY a JSON object calling audit tools first, for example:\n{"tool_calls":[{"name":"audit_ai_slop","arguments":{"scope":"diff"}},{"name":"git_diff","arguments":{}},{"name":"run_tests","arguments":{}}]}',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+    { role: 'system', content: augmentedSystem },
+  ];
+
+  for (const content of contents) {
+    const parts = content.parts ?? [];
+    const role = content.role === 'model' ? 'assistant' : 'user';
+    const chunks: string[] = [];
+
+    for (const part of parts) {
+      if (typeof part.text === 'string' && part.text.trim()) {
+        chunks.push(part.text);
+      } else if (part.functionCall?.name) {
+        chunks.push(JSON.stringify({ name: part.functionCall.name, arguments: part.functionCall.args ?? {} }));
+      } else if (part.functionResponse) {
+        chunks.push(
+          `Tool output for ${part.functionResponse.name ?? 'tool'}:\n${JSON.stringify(part.functionResponse.response ?? {})}`
+        );
+      }
+    }
+
+    if (chunks.length > 0) {
+      messages.push({ role, content: chunks.join('\n\n') });
+    }
+  }
+
+  return messages;
+}
+
+function extractPromptToolCalls(text: string, tools: FunctionDeclaration[]): FunctionCall[] {
+  const allowed = new Set(tools.map((t) => t.name).filter((n): n is string => Boolean(n)));
+  const candidates: string[] = [];
+  const fencedRegex = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let m: RegExpExecArray | null;
+  while ((m = fencedRegex.exec(text)) !== null) {
+    candidates.push(m[1].trim());
+  }
+  const trimmed = text.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    candidates.push(trimmed);
+  } else {
+    const firstBrace = trimmed.indexOf('{');
+    const lastBrace = trimmed.lastIndexOf('}');
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      candidates.push(trimmed.slice(firstBrace, lastBrace + 1));
+    }
+  }
+
+  for (const raw of candidates) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      const list = Array.isArray(parsed)
+        ? parsed
+        : parsed && typeof parsed === 'object' && Array.isArray((parsed as { tool_calls?: unknown }).tool_calls)
+          ? ((parsed as { tool_calls: unknown[] }).tool_calls)
+          : parsed && typeof parsed === 'object' && (parsed as { tool_call?: unknown }).tool_call
+            ? [(parsed as { tool_call: unknown }).tool_call]
+            : parsed && typeof parsed === 'object' && typeof (parsed as { name?: unknown }).name === 'string'
+              ? [parsed]
+              : [];
+
+      const calls: FunctionCall[] = [];
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i] as Record<string, unknown> | undefined;
+        const name = typeof item?.name === 'string' ? item.name : typeof item?.tool === 'string' ? item.tool : '';
+        if (!name || !allowed.has(name)) continue;
+        const rawArgs = item?.arguments ?? item?.args ?? {};
+        const args =
+          rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
+            ? (rawArgs as Record<string, unknown>)
+            : {};
+        calls.push({
+          id: `fallback_call_${Date.now()}_${i}`,
+          name,
+          args,
+        });
+      }
+      if (calls.length > 0) {
+        return calls;
+      }
+    } catch {
+      // Try next JSON block
+    }
+  }
+  return [];
+}
+
 export class OpenAICompatibleModelClient implements ModelClient {
   private readonly baseUrl: string;
   private readonly apiKey?: string;
   private readonly providerLabel: string;
+  private readonly modelsWithoutNativeTools = new Set<string>();
 
   constructor(options: OpenAiCompatibleClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
@@ -221,43 +337,98 @@ export class OpenAICompatibleModelClient implements ModelClient {
       headers.Authorization = `Bearer ${this.apiKey}`;
     }
 
-    const data = await withRateLimitRetry(
-      async () => {
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers,
-          body: JSON.stringify(body),
+    const sendRequest = async (body: Record<string, unknown>): Promise<ChatCompletionResponse> =>
+      withRateLimitRetry(
+        async () => {
+          const res = await fetch(endpoint, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(body),
+            signal: params.signal,
+          });
+
+          const rawText = await res.text();
+          let parsed: ChatCompletionResponse | null = null;
+          try {
+            parsed = JSON.parse(rawText) as ChatCompletionResponse;
+          } catch {
+            parsed = null;
+          }
+
+          if (!res.ok) {
+            const msg = parsed?.error?.message || rawText || `HTTP ${res.status}`;
+            throw new Error(`${this.providerLabel} error (${res.status}): ${msg}`);
+          }
+          if (!parsed) {
+            throw new Error(`${this.providerLabel} returned non-JSON response.`);
+          }
+          return parsed;
+        },
+        {
+          maxRetries: 2,
           signal: params.signal,
-        });
+          onStatus: params.onStatus,
+        }
+      );
 
-        const rawText = await res.text();
-        let parsed: ChatCompletionResponse | null = null;
-        try {
-          parsed = JSON.parse(rawText) as ChatCompletionResponse;
-        } catch {
-          parsed = null;
-        }
+    let usedTextToolFallback = this.modelsWithoutNativeTools.has(params.model);
+    let data: ChatCompletionResponse;
 
-        if (!res.ok) {
-          const msg = parsed?.error?.message || rawText || `HTTP ${res.status}`;
-          throw new Error(`${this.providerLabel} error (${res.status}): ${msg}`);
-        }
-        if (!parsed) {
-          throw new Error(`${this.providerLabel} returned non-JSON response.`);
-        }
-        return parsed;
-      },
-      {
-        maxRetries: 2,
-        signal: params.signal,
-        onStatus: params.onStatus,
+    if (!usedTextToolFallback) {
+      const body: Record<string, unknown> = {
+        model: params.model,
+        messages: contentsToOpenAiMessages(params.systemInstruction, params.contents),
+      };
+      if (params.tools.length > 0) {
+        body.tools = toOpenAiTools(params.tools);
+        body.tool_choice = 'auto';
       }
-    );
+
+      try {
+        data = await sendRequest(body);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (
+          params.tools.length > 0 &&
+          /does not support tools|tool[ _-]?(?:calling|use).*not support|unknown field.*tools/i.test(msg)
+        ) {
+          this.modelsWithoutNativeTools.add(params.model);
+          usedTextToolFallback = true;
+          params.onStatus?.(`Switching ${params.model} to prompt-based tool mode...`);
+          data = await sendRequest({
+            model: params.model,
+            messages: contentsToPromptToolMessages(params.systemInstruction, params.contents, params.tools),
+          });
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      data = await sendRequest({
+        model: params.model,
+        messages: contentsToPromptToolMessages(params.systemInstruction, params.contents, params.tools),
+      });
+    }
 
     const message = data.choices?.[0]?.message;
-    const text = typeof message?.content === 'string' ? message.content : undefined;
+    let text = typeof message?.content === 'string' ? message.content : undefined;
     const functionCalls: FunctionCall[] = [];
     const rawParts: NonNullable<Content['parts']> = [];
+
+    if (usedTextToolFallback && text && params.tools.length > 0 && (!message?.tool_calls || message.tool_calls.length === 0)) {
+      const parsedFallback = extractPromptToolCalls(text, params.tools);
+      if (parsedFallback.length > 0) {
+        for (const call of parsedFallback) {
+          functionCalls.push(call);
+          rawParts.push({ functionCall: call });
+        }
+        return {
+          text: undefined,
+          functionCalls,
+          rawContent: { role: 'model', parts: rawParts },
+        };
+      }
+    }
 
     if (text) {
       rawParts.push({ text });
