@@ -327,7 +327,7 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
     .msg.assistant a:hover {
       text-decoration: underline;
     }
-    .msg.assistant a.file-link {
+    .msg a.file-link {
       display: inline-flex;
       align-items: baseline;
       gap: 2px;
@@ -341,14 +341,14 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       font-size: 0.92em;
       text-decoration: none;
     }
-    .msg.assistant a.file-link:hover {
+    .msg a.file-link:hover {
       border-color: var(--vscode-textLink-foreground);
       text-decoration: none;
     }
-    .msg.assistant a.file-link .file-name {
+    .msg a.file-link .file-name {
       font-weight: 600;
     }
-    .msg.assistant a.file-link .file-line {
+    .msg a.file-link .file-line {
       opacity: 0.85;
       font-size: 0.9em;
     }
@@ -562,7 +562,7 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
         div.innerHTML = renderMarkdownToHtml(text);
         attachCopyControls(div, text);
       } else {
-        div.textContent = text;
+        div.innerHTML = renderMarkdownToHtml(text, { inlineOnly: true });
       }
       messagesEl.appendChild(div);
       messagesEl.scrollTop = messagesEl.scrollHeight;

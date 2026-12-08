@@ -11,6 +11,7 @@
     "src/agents/**/*.ts",
     "src/gemini/**/*.ts",
     "src/llm/**/*.ts",
+    "src/ui/fileLocationResolver.ts",
     "src/ui/markdownRenderer.ts",
     "src/ui/webviewHtml.ts",
     "src/validation/**/*.ts",

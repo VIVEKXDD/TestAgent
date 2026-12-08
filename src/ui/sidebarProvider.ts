@@ -10,9 +10,9 @@ import { computeDiffCoverage } from '../tools/diffCoverage.js';
 import { detectFlakyTests } from '../tools/flakyTestDetector.js';
 import { runDiffScopedMutationTest } from '../tools/mutationTesting.js';
 import { runGit } from '../tools/gitTools.js';
-import { assertNoSymlinkEscape, resolveSafePath } from '../tools/pathUtils.js';
 import { toSarifReport } from '../tools/sarifExport.js';
 import type { ApprovalRequest } from '../tools/types.js';
+import { resolveWorkspaceFilePath } from './fileLocationResolver.js';
 import { getWebviewHtml } from './webviewHtml.js';
 
 const GEMINI_SECRET_KEY = 'multiAgentCoder.geminiApiKey';
@@ -177,19 +177,48 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private async openFileLocation(rawFile: string, line = 0, endLine = 0): Promise<void> {
-    const folder = vscode.workspace.workspaceFolders?.[0];
-    if (!folder || !rawFile.trim()) {
+    const folders = vscode.workspace.workspaceFolders;
+    if (!folders || folders.length === 0 || !rawFile.trim()) {
       return;
     }
-    const rootDir = folder.uri.fsPath;
-    let candidate = rawFile.trim();
-    if (path.isAbsolute(candidate)) {
-      candidate = path.relative(rootDir, candidate);
-    }
+    const workspaceRoots = folders.map((f) => f.uri.fsPath);
     try {
-      const absPath = resolveSafePath(rootDir, candidate);
-      await assertNoSymlinkEscape(rootDir, absPath);
-      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(absPath));
+      const outcome = await resolveWorkspaceFilePath(workspaceRoots, rawFile, {
+        findFilesFallback: async (globPattern) => {
+          const uris = await vscode.workspace.findFiles(
+            globPattern,
+            '**/{node_modules,.git,dist,out,out-test,.next,coverage,.venv,venv,__pycache__,target}/**',
+            40
+          );
+          return uris.map((u) => u.fsPath);
+        },
+      });
+
+      let targetAbsPath: string | undefined;
+      if (outcome.status === 'resolved') {
+        targetAbsPath = outcome.match.absPath;
+      } else if (outcome.status === 'ambiguous') {
+        const picked = await vscode.window.showQuickPick(
+          outcome.candidates.map((c) => ({
+            label: c.relPath,
+            description: path.basename(c.rootDir),
+            absPath: c.absPath,
+          })),
+          {
+            title: `Multiple files match "${rawFile}". Select the file to open:`,
+            ignoreFocusOut: true,
+          }
+        );
+        targetAbsPath = picked?.absPath;
+        if (!targetAbsPath) {
+          return;
+        }
+      } else {
+        vscode.window.showWarningMessage(outcome.reason);
+        return;
+      }
+
+      const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(targetAbsPath));
       const editor = await vscode.window.showTextDocument(doc, { preview: false });
 
       if (line > 0 && doc.lineCount > 0) {
@@ -202,10 +231,12 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 
         const highlight = vscode.window.createTextEditorDecorationType({
           backgroundColor: new vscode.ThemeColor('editor.findMatchHighlightBackground'),
+          overviewRulerColor: new vscode.ThemeColor('editorOverviewRuler.findMatchForeground'),
+          overviewRulerLane: vscode.OverviewRulerLane.Center,
           isWholeLine: true,
         });
         editor.setDecorations(highlight, [range]);
-        setTimeout(() => highlight.dispose(), 2500);
+        setTimeout(() => highlight.dispose(), 3000);
       }
     } catch (err: unknown) {
       vscode.window.showWarningMessage(

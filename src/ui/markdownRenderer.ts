@@ -3,7 +3,10 @@
  * All helpers live inside `renderMarkdownToHtml` so it can be both unit-tested in Node
  * and serialized directly into the VS Code webview script without code duplication.
  */
-export function renderMarkdownToHtml(markdown: string): string {
+export function renderMarkdownToHtml(
+  markdown: string,
+  options?: { inlineOnly?: boolean }
+): string {
   const escapeHtml = (str: string): string =>
     str
       .replace(/&/g, '&amp;')
@@ -13,7 +16,7 @@ export function renderMarkdownToHtml(markdown: string): string {
       .replace(/'/g, '&#39;');
 
   const FILE_EXT_RE =
-    /^(?:ts|tsx|js|jsx|mjs|cjs|py|go|rs|java|cs|rb|php|json|ya?ml|toml|ini|md|txt|html|css|scss|sql|sh|xml|gradle|csproj|sln)$/i;
+    /^(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rs|java|cs|rb|php|json|ya?ml|toml|ini|md|mdx|txt|html|css|scss|sass|less|sql|sh|bash|zsh|ps1|xml|vue|svelte|astro|prisma|kt|kts|swift|dart|scala|c|cc|cpp|h|hpp|env|tf|hcl|proto|graphql|gql|gradle|csproj|sln|lock)$/i;
 
   const makeFileLink = (
     filePath: string,
@@ -26,7 +29,15 @@ export function renderMarkdownToHtml(markdown: string): string {
     const linePart = startLine
       ? ` <span class="file-line">:${escapeHtml(startLine)}${endLine ? `-${escapeHtml(endLine)}` : ''}</span>`
       : '';
-    const displayHtml = customLabelHtml ?? `<span class="file-name">${escapeHtml(baseName)}</span>${linePart}`;
+    const usePillLabel =
+      !customLabelHtml ||
+      customLabelHtml === cleanFile ||
+      customLabelHtml === baseName ||
+      customLabelHtml.startsWith(`${baseName}:`) ||
+      customLabelHtml.startsWith(`${cleanFile}:`);
+    const displayHtml = usePillLabel
+      ? `<span class="file-name">${escapeHtml(baseName)}</span>${linePart}`
+      : `${customLabelHtml}${linePart}`;
     const title = startLine
       ? `Open ${cleanFile} at line ${startLine}`
       : `Open ${cleanFile}`;
@@ -48,11 +59,11 @@ export function renderMarkdownToHtml(markdown: string): string {
 
     let text = escapeHtml(raw).replace(/`([^`\n]+)`/g, (_m, code: string) => {
       const fileMatch = code.match(
-        /^([a-zA-Z0-9_./\\()\[\]-]+\.([a-zA-Z0-9]{1,8}))(?::(\d+)(?:-(\d+))?|#L(\d+)(?:-L?(\d+))?)?$/
+        /^((?:\[[a-zA-Z0-9_.-]+\]|[a-zA-Z0-9_./\\()-])+\.([a-zA-Z0-9]{1,8}))(?::(\d+)(?::\d+|-(\d+)(?::\d+)?)?|#L(\d+)(?:-L?(\d+))?|\((\d+)(?:,\s*\d+)?\)|(?:\s*[,(]?\s*lines?\s+(\d+)(?:\s*(?:-|to)\s*(\d+))?\)?))?$/i
       );
       if (fileMatch && FILE_EXT_RE.test(fileMatch[2]) && !code.includes('://')) {
-        const startLine = fileMatch[3] || fileMatch[5];
-        const endLine = fileMatch[4] || fileMatch[6];
+        const startLine = fileMatch[3] || fileMatch[5] || fileMatch[7] || fileMatch[8];
+        const endLine = fileMatch[4] || fileMatch[6] || fileMatch[9];
         return stash(makeFileLink(fileMatch[1], startLine, endLine));
       }
       return stash(`<code>${code}</code>`);
@@ -65,26 +76,54 @@ export function renderMarkdownToHtml(markdown: string): string {
     text = text.replace(/\[([^\]]+)\]\((file:\/\/\/?[^\s)]+)\)/g, (_m, label: string, rawUrl: string) => {
       const noScheme = rawUrl.replace(/^file:\/\/\/?/, '');
       const hashIdx = noScheme.indexOf('#');
-      const rawPath = hashIdx >= 0 ? noScheme.slice(0, hashIdx) : noScheme;
+      let rawPath = hashIdx >= 0 ? noScheme.slice(0, hashIdx) : noScheme;
       const hashPart = hashIdx >= 0 ? noScheme.slice(hashIdx + 1) : '';
-      const lineMatch = hashPart.match(/^L(\d+)(?:-L?(\d+))?$/i);
+      const hashLineMatch = hashPart.match(/^L(\d+)(?:-L?(\d+))?$/i);
+      const colonLineMatch = rawPath.match(/:(\d+)(?::\d+|-(\d+)(?::\d+)?)?$/);
+      if (colonLineMatch) {
+        rawPath = rawPath.slice(0, colonLineMatch.index);
+      }
       let decoded = rawPath;
       try {
         decoded = decodeURIComponent(rawPath);
       } catch {
         // Keep rawPath if percent-decoding fails
       }
-      return stash(makeFileLink(decoded, lineMatch?.[1], lineMatch?.[2], label));
+      const startLine = hashLineMatch?.[1] || colonLineMatch?.[1];
+      const endLine = hashLineMatch?.[2] || colonLineMatch?.[2];
+      return stash(makeFileLink(decoded, startLine, endLine, label));
     });
 
     text = text.replace(
-      /(^|[\s(])([a-zA-Z0-9_./\\-]+\.([a-zA-Z0-9]{1,8}))(?::(\d+)(?:-(\d+))?|#L(\d+)(?:-L?(\d+))?)(?=[\s),.;:!?]|$)/g,
-      (full, prefix: string, filePath: string, ext: string, cStart?: string, cEnd?: string, hStart?: string, hEnd?: string) => {
+      /\[([^\]]+)\]\(((?:\[[a-zA-Z0-9_.-]+\]|[a-zA-Z0-9_./\\-])+\.([a-zA-Z0-9]{1,8}))(?::(\d+)(?::\d+|-(\d+)(?::\d+)?)?|#L(\d+)(?:-L?(\d+))?)?\)/g,
+      (full, label: string, relPath: string, ext: string, cStart?: string, cEnd?: string, hStart?: string, hEnd?: string) => {
         if (!FILE_EXT_RE.test(ext)) {
           return full;
         }
-        const startLine = cStart || hStart;
-        const endLine = cEnd || hEnd;
+        return stash(makeFileLink(relPath, cStart || hStart, cEnd || hEnd, label));
+      }
+    );
+
+    text = text.replace(
+      /(^|[\s(\[*]|&quot;|&#39;|&lt;|&gt;)((?:\[[a-zA-Z0-9_.-]+\]|[a-zA-Z0-9_./\\-])+\.([a-zA-Z0-9]{1,8}))(?::(\d+)(?::\d+|-(\d+)(?::\d+)?)?|#L(\d+)(?:-L?(\d+))?|\((\d+)(?:,\s*\d+)?\)|(?:\s*[,(]?\s*lines?\s+(\d+)(?:\s*(?:-|to)\s*(\d+))?\)?))?(?=[\s),.;:!?\]]|&quot;|&#39;|&lt;|&gt;|[*]|$)/gi,
+      (
+        full,
+        prefix: string,
+        filePath: string,
+        ext: string,
+        cStart?: string,
+        cEnd?: string,
+        hStart?: string,
+        hEnd?: string,
+        pStart?: string,
+        wStart?: string,
+        wEnd?: string
+      ) => {
+        if (!FILE_EXT_RE.test(ext)) {
+          return full;
+        }
+        const startLine = cStart || hStart || pStart || wStart;
+        const endLine = cEnd || hEnd || wEnd;
         const hasSlash = filePath.includes('/') || filePath.includes('\\');
         if (!startLine && !hasSlash) {
           return full;
@@ -100,6 +139,9 @@ export function renderMarkdownToHtml(markdown: string): string {
   };
 
   const lines = String(markdown ?? '').replace(/\r\n?/g, '\n').split('\n');
+  if (options && options.inlineOnly) {
+    return lines.map((line) => formatInline(line)).join('\n');
+  }
   const out: string[] = [];
   let inCodeBlock = false;
   let codeLang = '';
