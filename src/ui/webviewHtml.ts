@@ -623,10 +623,10 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       vscode.postMessage({ type: 'runLocalScan' });
     });
     document.getElementById('quickTestsBtn').addEventListener('click', () => {
-      sendPrompt('Detect the test runner, run the test suite and diagnostic scripts (typecheck/lint/build), trace any failures across the codebase, and report root causes and recommended fixes without modifying files.');
+      sendPrompt('Map the product surface, detect the test runner, run the test suite and diagnostic scripts (typecheck/lint/build), inspect critical auth/payment/API flows, and report all failures, product bugs, and missing critical-path tests without modifying files.');
     });
     document.getElementById('quickParallelBtn').addEventListener('click', () => {
-      sendPrompt('Spawn parallel read-only subagents to deeply audit this codebase for subtle logic bugs, race conditions, unhandled edge cases, and missing test coverage without modifying files.');
+      sendPrompt('Map the product surface and spawn parallel read-only subagents to deeply audit auth/permissions/RLS, core money/business logic, API & DB wiring, and missing critical-path tests across this product without modifying files.');
     });
 
     document.getElementById('approveBtn').addEventListener('click', () => {

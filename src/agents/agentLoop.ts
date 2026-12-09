@@ -79,7 +79,24 @@ export interface RunAgentLoopParams {
   tools: ToolDefinition[];
   toolContext: ToolContext;
   maxSteps?: number;
+  requireInspectionBeforeAnswer?: boolean;
 }
+
+const SUBSTANTIVE_INSPECTION_TOOLS = new Set([
+  'read_file',
+  'audit_ai_slop',
+  'map_product_surface',
+  'run_tests',
+  'run_command',
+  'git_diff',
+  'spawn_subagents',
+  'check_diff_coverage',
+  'detect_flaky_tests',
+  'run_mutation_test',
+]);
+
+const LAZY_PUNT_PATTERN =
+  /please provide more context|what would you like me to analyze|cannot determine.*without more|there is also an issue with searching/i;
 
 export interface RunAgentLoopResult {
   text: string;
@@ -105,6 +122,8 @@ export async function runAgentLoop(params: RunAgentLoopParams): Promise<RunAgent
 
   let stepsUsed = 0;
   let toolCallsExecuted = 0;
+  let substantiveCallsExecuted = 0;
+  let inspectionNudgeCount = 0;
   let finalText = '';
   const succeededCallCounts = new Map<string, number>();
   const toolFailures: string[] = [];
@@ -132,7 +151,29 @@ export async function runAgentLoop(params: RunAgentLoopParams): Promise<RunAgent
     }
 
     if (turn.functionCalls.length === 0) {
-      finalText = turn.text?.trim() ?? '';
+      const candidateText = turn.text?.trim() ?? '';
+      const hasInspectionTools = declarations.some((d) => d.name && SUBSTANTIVE_INSPECTION_TOOLS.has(d.name));
+      const needsInspection =
+        Boolean(params.requireInspectionBeforeAnswer) &&
+        hasInspectionTools &&
+        inspectionNudgeCount < 1 &&
+        stepsUsed < maxSteps &&
+        (substantiveCallsExecuted === 0 || LAZY_PUNT_PATTERN.test(candidateText));
+
+      if (needsInspection) {
+        inspectionNudgeCount += 1;
+        contents.push({
+          role: 'user',
+          parts: [
+            {
+              text: 'Do NOT stop at a file listing, ask for more context, or guess unknown functions. Call `audit_ai_slop`, `read_file` on the highest-risk product files (API routes, auth, DB/migrations, payments/core logic), or `run_tests` right now to verify real bugs and missing tests before writing your report.',
+            },
+          ],
+        });
+        continue;
+      }
+
+      finalText = candidateText;
       break;
     }
 
@@ -195,6 +236,9 @@ export async function runAgentLoop(params: RunAgentLoopParams): Promise<RunAgent
       }
 
       toolCallsExecuted += 1;
+      if (ok && SUBSTANTIVE_INSPECTION_TOOLS.has(name)) {
+        substantiveCallsExecuted += 1;
+      }
       params.toolContext.onEvent?.({
         type: 'tool_end',
         agentId: params.toolContext.agentId,

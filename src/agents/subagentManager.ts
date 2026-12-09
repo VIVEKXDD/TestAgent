@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { createAiAuditTools } from '../tools/aiAuditTools.js';
 import { createCommandTools } from '../tools/commandTools.js';
 import { createGitWorktree, createGitTools, removeGitWorktree, runGit } from '../tools/gitTools.js';
+import { createProductSurfaceTools } from '../tools/productSurfaceTools.js';
 import type { AgentEvent, ApprovalRequest, ModelClient, SubagentStatus, ToolDefinition } from '../tools/types.js';
 import { createWorkspaceTools } from '../tools/workspaceTools.js';
 import { runAgentLoop } from './agentLoop.js';
@@ -60,7 +61,13 @@ export async function runWithConcurrency<T, R>(
 }
 
 function selectToolsForMode(mode: SubagentMode): ToolDefinition[] {
-  const allTools = [...createWorkspaceTools(), ...createCommandTools(), ...createGitTools(), ...createAiAuditTools()];
+  const allTools = [
+    ...createWorkspaceTools(),
+    ...createCommandTools(),
+    ...createGitTools(),
+    ...createAiAuditTools(),
+    ...createProductSurfaceTools(),
+  ];
   if (mode === 'read_only') {
     return allTools.filter((t) => t.risk === 'read');
   }
@@ -116,8 +123,8 @@ export class SubagentManager {
         const systemInstruction = [
           `You are a focused coding subagent with role: "${spec.role}".`,
           `Execution mode: ${mode}.`,
-          'Work concisely, inspect files directly using your tools, and return a clear, factual summary of findings, changes made, and any test results.',
-          'Never invent file paths, symbol names, or test results you did not observe.',
+          'Inspect real source files directly with read_file/map_product_surface/audit_ai_slop. Hunt for real product defects: broken auth/permissions/RLS, client-trusted money/input fields, race conditions, ignored DB/API errors, mock data left in prod, and missing critical-path tests.',
+          'Always cite exact `path/to/file.ext:line`, explain the concrete failure scenario, and recommend the exact test case needed. Never invent paths, symbols, or results you did not observe.',
         ].join('\n');
 
         const result = await runAgentLoop({

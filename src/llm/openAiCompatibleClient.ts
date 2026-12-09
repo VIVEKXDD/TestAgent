@@ -207,8 +207,8 @@ function contentsToPromptToolMessages(
     ...toolSpecLines,
     '',
     hasToolOutputsYet
-      ? 'You already received real tool outputs below. Now verify exact filenames/line numbers ONLY from those tool outputs (or emit another {"tool_calls":[...]} JSON block if you still need read_file / git_diff). Do NOT invent any filename you did not observe.'
-      : 'CRITICAL: Do NOT write any report or invent filenames yet. Your response MUST be ONLY a JSON object calling audit tools first, for example:\n{"tool_calls":[{"name":"audit_ai_slop","arguments":{"scope":"diff"}},{"name":"git_diff","arguments":{}},{"name":"run_tests","arguments":{}}]}',
+      ? 'You already received real tool outputs below. Now read any flagged or critical product files with `read_file` before concluding (or emit another {"tool_calls":[...]} JSON block if you still need `read_file` / `run_tests` / `git_diff`). Do NOT invent filenames, do NOT ask for more context, and cite exact `file:line` from observed outputs.'
+      : 'CRITICAL: Do NOT write any report, summarize file paths, or ask for context yet. Your response MUST be ONLY a JSON object calling product/audit tools first, for example:\n{"tool_calls":[{"name":"map_product_surface","arguments":{}},{"name":"audit_ai_slop","arguments":{"scope":"auto"}},{"name":"detect_test_runner","arguments":{}}]}',
   ]
     .filter(Boolean)
     .join('\n');

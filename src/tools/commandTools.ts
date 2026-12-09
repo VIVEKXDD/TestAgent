@@ -197,6 +197,81 @@ async function detectRunnerInDir(
   return { runner: null, diagnosticScripts };
 }
 
+const SCAN_IGNORED_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'dist',
+  'out',
+  'out-test',
+  '.venv',
+  'venv',
+  '__pycache__',
+  '.next',
+  '.nuxt',
+  '.turbo',
+  'target',
+  'build',
+  'coverage',
+]);
+
+async function collectSubprojectRunners(
+  rootDir: string,
+  currentDir: string,
+  relDir: string,
+  depth: number,
+  maxDepth: number,
+  runners: DetectedRunner[],
+  diagnosticScripts: string[]
+): Promise<void> {
+  if (depth > maxDepth || runners.length >= 16) {
+    return;
+  }
+  let entries;
+  try {
+    entries = await fs.readdir(currentDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith('.') || SCAN_IGNORED_DIRS.has(entry.name)) {
+      continue;
+    }
+    const childAbs = path.join(currentDir, entry.name);
+    const childRel = relDir === '.' ? entry.name : `${relDir}/${entry.name}`;
+    const check = await detectRunnerInDir(childAbs, childRel);
+    if (check.runner) {
+      runners.push(check.runner);
+    }
+    for (const script of check.diagnosticScripts) {
+      if (script.startsWith('npm run ')) {
+        const scriptName = script.slice('npm run '.length);
+        diagnosticScripts.push(`npm --prefix ${childRel} run ${scriptName}`);
+      } else {
+        diagnosticScripts.push(script);
+      }
+    }
+    await collectSubprojectRunners(rootDir, childAbs, childRel, depth + 1, maxDepth, runners, diagnosticScripts);
+  }
+}
+
+function formatRunnerCommand(runner: DetectedRunner): string {
+  if (runner.directory === '.') {
+    return runner.command;
+  }
+  if (runner.command === 'npm test') {
+    return `npm --prefix ${runner.directory} test`;
+  }
+  if (runner.command.startsWith('npx ')) {
+    return `npm --prefix ${runner.directory} exec -- ${runner.command.slice(4)}`;
+  }
+  if (runner.command === 'pytest') {
+    return `pytest ${runner.directory}`;
+  }
+  return runner.command;
+}
+
 export async function detectTestCommand(rootDir: string): Promise<{
   detected: boolean;
   framework: string;
@@ -207,31 +282,17 @@ export async function detectTestCommand(rootDir: string): Promise<{
 }> {
   const rootCheck = await detectRunnerInDir(rootDir, '.');
   const monorepoRunners: DetectedRunner[] = [];
+  const subDiagnosticScripts: string[] = [];
 
-  for (const container of ['apps', 'packages', 'services']) {
-    const containerDir = path.join(rootDir, container);
-    try {
-      const subEntries = await fs.readdir(containerDir, { withFileTypes: true });
-      for (const sub of subEntries) {
-        if (!sub.isDirectory() || sub.name.startsWith('.')) {
-          continue;
-        }
-        const subCheck = await detectRunnerInDir(path.join(containerDir, sub.name), `${container}/${sub.name}`);
-        if (subCheck.runner) {
-          monorepoRunners.push(subCheck.runner);
-        }
-      }
-    } catch {
-      // Container directory doesn't exist
-    }
-  }
+  await collectSubprojectRunners(rootDir, rootDir, '.', 1, 3, monorepoRunners, subDiagnosticScripts);
+  const allDiagnosticScripts = [...new Set([...rootCheck.diagnosticScripts, ...subDiagnosticScripts])];
 
   if (rootCheck.runner) {
     return {
       detected: true,
       framework: rootCheck.runner.framework,
       command: rootCheck.runner.command,
-      ...(rootCheck.diagnosticScripts.length > 0 ? { diagnosticScripts: rootCheck.diagnosticScripts } : {}),
+      ...(allDiagnosticScripts.length > 0 ? { diagnosticScripts: allDiagnosticScripts } : {}),
       ...(monorepoRunners.length > 0 ? { runners: [rootCheck.runner, ...monorepoRunners] } : {}),
     };
   }
@@ -240,7 +301,8 @@ export async function detectTestCommand(rootDir: string): Promise<{
     return {
       detected: true,
       framework: 'monorepo',
-      command: monorepoRunners[0].command,
+      command: formatRunnerCommand(monorepoRunners[0]),
+      ...(allDiagnosticScripts.length > 0 ? { diagnosticScripts: allDiagnosticScripts } : {}),
       runners: monorepoRunners,
     };
   }
@@ -260,7 +322,7 @@ export async function detectTestCommand(rootDir: string): Promise<{
     detected: false,
     framework: 'unknown',
     command: null,
-    ...(rootCheck.diagnosticScripts.length > 0 ? { diagnosticScripts: rootCheck.diagnosticScripts } : {}),
+    ...(allDiagnosticScripts.length > 0 ? { diagnosticScripts: allDiagnosticScripts } : {}),
     topLevelFiles,
   };
 }
