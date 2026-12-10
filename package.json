@@ -1,7 +1,7 @@
 {
   "name": "multi-agent-coder",
-  "displayName": "TestAgent (AI-Code Auditor & Test Diagnostics)",
-  "description": "Read-only VS Code test and AI-code sloppiness auditor with 0-10 scoring, Problems panel diagnostics, SARIF export, zero-AI scans, BYOK (Gemini/OpenAI-compatible), and local Ollama fallback.",
+  "displayName": "Sloppy — AI Code Sloppiness Auditor",
+  "description": "Read-only VS Code AI-code sloppiness auditor with 0-10 slop score, zero-AI diff/repo scans, Problems panel diagnostics, clickable file:line navigation, SARIF export, BYOK (Gemini/OpenAI-compatible), and local Ollama fallback.",
   "version": "0.1.0",
   "publisher": "VIVEKXDD",
   "license": "MIT",
@@ -15,7 +15,7 @@
   "categories": [
     "AI",
     "Programming Languages",
-    "Testing",
+    "Linters",
     "SCM Providers"
   ],
   "activationEvents": [
@@ -23,11 +23,9 @@
     "onCommand:multiAgentCoder.openChat",
     "onCommand:multiAgentCoder.setApiKey",
     "onCommand:multiAgentCoder.selectProvider",
-    "onCommand:multiAgentCoder.runAndReportTests",
     "onCommand:multiAgentCoder.auditLastChanges",
-    "onCommand:multiAgentCoder.diffCoverage",
-    "onCommand:multiAgentCoder.detectFlakyTests",
-    "onCommand:multiAgentCoder.runMutationTests",
+    "onCommand:multiAgentCoder.runLocalScan",
+    "onCommand:multiAgentCoder.deepSlopAudit",
     "onCommand:multiAgentCoder.exportSarif",
     "onCommand:multiAgentCoder.clearDiagnostics",
     "onCommand:multiAgentCoder.gitSummary"
@@ -38,7 +36,7 @@
       "activitybar": [
         {
           "id": "multiAgentCoder",
-          "title": "TestAgent",
+          "title": "Sloppy",
           "icon": "media/agent-icon.svg"
         }
       ]
@@ -48,58 +46,50 @@
         {
           "type": "webview",
           "id": "multiAgentCoder.sidebar",
-          "name": "TestAgent Chat"
+          "name": "Sloppy Audit Chat"
         }
       ]
     },
     "commands": [
       {
         "command": "multiAgentCoder.openChat",
-        "title": "TestAgent: Open Agent Chat"
+        "title": "Sloppy: Open Slop Audit Chat"
       },
       {
         "command": "multiAgentCoder.setApiKey",
-        "title": "TestAgent: Set API Key (Gemini / OpenAI-Compatible)"
+        "title": "Sloppy: Set API Key (Gemini / OpenAI-Compatible)"
       },
       {
         "command": "multiAgentCoder.selectProvider",
-        "title": "TestAgent: Switch AI Provider (BYOK / Local)"
-      },
-      {
-        "command": "multiAgentCoder.runAndReportTests",
-        "title": "TestAgent: Run Tests & Report Issues"
+        "title": "Sloppy: Switch AI Provider (BYOK / Local)"
       },
       {
         "command": "multiAgentCoder.auditLastChanges",
-        "title": "TestAgent: Audit Last Agent Changes (No AI)"
+        "title": "Sloppy: Audit Last Agent Changes (Zero-AI)"
       },
       {
-        "command": "multiAgentCoder.diffCoverage",
-        "title": "TestAgent: Check Changed-Code Coverage"
+        "command": "multiAgentCoder.runLocalScan",
+        "title": "Sloppy: Full Repo Slop Scan (Zero-AI)"
       },
       {
-        "command": "multiAgentCoder.detectFlakyTests",
-        "title": "TestAgent: Detect Flaky Tests (Repeat Runs)"
-      },
-      {
-        "command": "multiAgentCoder.runMutationTests",
-        "title": "TestAgent: Run Mutation Tests on Changed Files"
+        "command": "multiAgentCoder.deepSlopAudit",
+        "title": "Sloppy: Deep AI Slop Audit"
       },
       {
         "command": "multiAgentCoder.exportSarif",
-        "title": "TestAgent: Export Last Audit as SARIF"
+        "title": "Sloppy: Export Last Audit as SARIF"
       },
       {
         "command": "multiAgentCoder.clearDiagnostics",
-        "title": "TestAgent: Clear Problems Panel Diagnostics"
+        "title": "Sloppy: Clear Problems Panel Diagnostics"
       },
       {
         "command": "multiAgentCoder.gitSummary",
-        "title": "TestAgent: Check Git Status & Diff"
+        "title": "Sloppy: Check Git Status & Diff"
       }
     ],
     "configuration": {
-      "title": "TestAgent",
+      "title": "Sloppy",
       "properties": {
         "multiAgentCoder.provider": {
           "type": "string",
@@ -150,11 +140,6 @@
           "maximum": 8,
           "description": "Maximum number of subagents to run concurrently."
         },
-        "multiAgentCoder.autoApproveTests": {
-          "type": "boolean",
-          "default": false,
-          "description": "Automatically approve running detected test commands without prompting."
-        },
         "multiAgentCoder.disabledRules": {
           "type": "array",
           "items": { "type": "string" },
@@ -167,6 +152,7 @@
   "scripts": {
     "vscode:prepublish": "npm run compile",
     "compile": "tsc --noEmit && node esbuild.config.mjs",
+    "compile:testing": "node testing-extension/esbuild.config.mjs",
     "watch": "node esbuild.config.mjs --watch",
     "compile:tests": "tsc -p tsconfig.test.json",
     "test": "npm run compile && npm run compile:tests && node --test out-test/test/*.test.js",

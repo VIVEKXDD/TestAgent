@@ -32,6 +32,7 @@ export interface SubagentManagerConfig {
   model: string;
   rootDir: string;
   maxParallel: number;
+  toolScope?: 'slop' | 'full';
   signal?: AbortSignal;
   requestApproval?: (req: ApprovalRequest) => Promise<boolean>;
   onEvent?: (event: AgentEvent) => void;
@@ -60,15 +61,15 @@ export async function runWithConcurrency<T, R>(
   return results;
 }
 
-function selectToolsForMode(mode: SubagentMode): ToolDefinition[] {
+function selectToolsForMode(mode: SubagentMode, toolScope: 'slop' | 'full' = 'full'): ToolDefinition[] {
   const allTools = [
     ...createWorkspaceTools(),
-    ...createCommandTools(),
+    ...(toolScope === 'slop' ? [] : createCommandTools()),
     ...createGitTools(),
     ...createAiAuditTools(),
     ...createProductSurfaceTools(),
   ];
-  if (mode === 'read_only') {
+  if (mode === 'read_only' || toolScope === 'slop') {
     return allTools.filter((t) => t.risk === 'read');
   }
   return allTools;
@@ -119,7 +120,7 @@ export class SubagentManager {
           emitUpdate();
         }
 
-        const tools = selectToolsForMode(mode);
+        const tools = selectToolsForMode(mode, this.config.toolScope ?? 'full');
         const systemInstruction = [
           `You are a focused coding subagent with role: "${spec.role}".`,
           `Execution mode: ${mode}.`,

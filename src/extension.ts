@@ -25,22 +25,16 @@ export function activate(context: vscode.ExtensionContext): void {
         await sidebarProvider.refreshState();
       }
     }),
-    vscode.commands.registerCommand('multiAgentCoder.runAndReportTests', async () => {
-      await sidebarProvider.triggerPrompt(
-        'Detect the test runner, run the test suite, inspect any failures, and report all issues found in the codebase without modifying any files.'
-      );
-    }),
     vscode.commands.registerCommand('multiAgentCoder.auditLastChanges', async () => {
       await sidebarProvider.auditLastAgentChanges();
     }),
-    vscode.commands.registerCommand('multiAgentCoder.diffCoverage', async () => {
-      await sidebarProvider.runDiffCoverageCheck();
+    vscode.commands.registerCommand('multiAgentCoder.runLocalScan', async () => {
+      await sidebarProvider.runFullRepoScan();
     }),
-    vscode.commands.registerCommand('multiAgentCoder.detectFlakyTests', async () => {
-      await sidebarProvider.runFlakyTestCheck();
-    }),
-    vscode.commands.registerCommand('multiAgentCoder.runMutationTests', async () => {
-      await sidebarProvider.runMutationTestCheck();
+    vscode.commands.registerCommand('multiAgentCoder.deepSlopAudit', async () => {
+      await sidebarProvider.triggerPrompt(
+        'Spawn parallel read-only slop-audit subagents to deeply audit this repository for AI slop, swallowed errors, vacuous tests, subtle logic bugs, security/secret risks, and claim mismatches without modifying files.'
+      );
     }),
     vscode.commands.registerCommand('multiAgentCoder.exportSarif', async () => {
       await sidebarProvider.exportLastAuditAsSarif();
@@ -50,7 +44,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand('multiAgentCoder.gitSummary', async () => {
       await sidebarProvider.triggerPrompt(
-        'Inspect git status and diff, summarize the current changes, and report any issues you spot without modifying files.'
+        'Inspect git status and diff, summarize the current changes, and report any AI slop or code issues you spot without modifying files.'
       );
     })
   );

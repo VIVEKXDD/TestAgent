@@ -1,0 +1,42 @@
+{
+  "name": "testagent-testing-suite",
+  "displayName": "TestAgent Suite (Coverage, Flaky & Mutation Testing)",
+  "description": "Standalone testing diagnostics VS Code extension separated from Sloppy: test runner detection, changed-code diff coverage, flaky/concurrency test detection, and diff-scoped Stryker/mutmut mutation testing.",
+  "version": "0.1.0",
+  "publisher": "VIVEKXDD",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "categories": [
+    "Testing",
+    "AI"
+  ],
+  "activationEvents": [
+    "onCommand:testAgentSuite.runAndReportTests",
+    "onCommand:testAgentSuite.diffCoverage",
+    "onCommand:testAgentSuite.detectFlakyTests",
+    "onCommand:testAgentSuite.runMutationTests"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "testAgentSuite.runAndReportTests",
+        "title": "TestAgent Suite: Run Tests & Report Issues"
+      },
+      {
+        "command": "testAgentSuite.diffCoverage",
+        "title": "TestAgent Suite: Check Changed-Code Coverage"
+      },
+      {
+        "command": "testAgentSuite.detectFlakyTests",
+        "title": "TestAgent Suite: Detect Flaky Tests (Repeat & Parallel)"
+      },
+      {
+        "command": "testAgentSuite.runMutationTests",
+        "title": "TestAgent Suite: Run Mutation Tests on Changed Files"
+      }
+    ]
+  }
+}

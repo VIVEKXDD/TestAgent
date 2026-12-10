@@ -433,10 +433,10 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
   </div>
 
   <div class="btn-row">
-    <button id="quickLastChangesBtn" title="Zero-AI audit of uncommitted changes or last commit (updates Problems panel & 0-10 score)">Audit Last Changes</button>
-    <button id="quickLocalScanBtn" title="Zero-AI deterministic scan across the full repository">Full Repo Scan</button>
-    <button id="quickTestsBtn" title="Run project test suite & typecheck/lint and diagnose failures">Run &amp; Report Tests</button>
-    <button id="quickParallelBtn" title="Spawn parallel AI subagents to audit logic bugs and missing edge-case tests">Deep Parallel Audit</button>
+    <button id="quickLastChangesBtn" title="Zero-AI sloppiness audit of uncommitted changes or last commit (updates Problems panel & 0-10 score)">Audit Last Changes</button>
+    <button id="quickLocalScanBtn" title="Zero-AI deterministic sloppiness scan across the full repository">Full Repo Scan</button>
+    <button id="quickParallelBtn" title="Map product surface and spawn parallel read-only AI subagents for deep slop, bug, & security audit">Deep Slop Audit</button>
+    <button id="quickSarifBtn" title="Export the latest sloppiness audit as SARIF 2.1.0">Export SARIF</button>
   </div>
 
   <div id="scoreBanner" class="score-banner">
@@ -458,7 +458,7 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
   </div>
 
   <div id="messages" class="messages">
-    <div class="msg assistant">Ready. I am TestAgent (read-only): bring your own API key (Gemini / OpenAI-compatible) or run a local open-source model with Ollama, and ask me to run tests and report issues without modifying your files.</div>
+    <div class="msg assistant">Ready. I am Sloppy (read-only AI-code sloppiness auditor): bring your own API key (Gemini / OpenAI-compatible) or run locally with Ollama to audit AI-generated diffs, spot slop/bugs/tampering, and jump to exact file lines without modifying your files.</div>
   </div>
 
   <div id="approvalCard" class="approval">
@@ -472,9 +472,9 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
   </div>
 
   <div class="composer">
-    <textarea id="promptInput" placeholder="Ask your coding agent... (Enter to send, Shift+Enter for newline)"></textarea>
+    <textarea id="promptInput" placeholder="Ask Sloppy to audit changes, files, or agent claims... (Enter to send, Shift+Enter for newline)"></textarea>
     <div class="composer-footer">
-      <span class="hint">TestAgent (Read-Only)</span>
+      <span class="hint">Sloppy (Read-Only)</span>
       <div>
         <button id="stopBtn" class="danger" style="display:none;">Stop</button>
         <button id="sendBtn" class="primary">Send</button>
@@ -622,11 +622,11 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       setBusy(true);
       vscode.postMessage({ type: 'runLocalScan' });
     });
-    document.getElementById('quickTestsBtn').addEventListener('click', () => {
-      sendPrompt('Map the product surface, detect the test runner, run the test suite and diagnostic scripts (typecheck/lint/build), inspect critical auth/payment/API flows, and report all failures, product bugs, and missing critical-path tests without modifying files.');
-    });
     document.getElementById('quickParallelBtn').addEventListener('click', () => {
-      sendPrompt('Map the product surface and spawn parallel read-only subagents to deeply audit auth/permissions/RLS, core money/business logic, API & DB wiring, and missing critical-path tests across this product without modifying files.');
+      sendPrompt('Map the product surface and spawn parallel read-only slop-audit subagents to deeply audit AI slop, swallowed errors, vacuous tests, auth/permissions/RLS risks, core logic bugs, and claim mismatches without modifying files.');
+    });
+    document.getElementById('quickSarifBtn').addEventListener('click', () => {
+      vscode.postMessage({ type: 'exportSarif' });
     });
 
     document.getElementById('approveBtn').addEventListener('click', () => {
@@ -653,25 +653,19 @@ export function getWebviewHtml(nonce: string, cspSource: string): string {
       if (toolName === 'list_files' || toolName === 'read_file' || toolName === 'search_text') {
         return 'Inspecting workspace...';
       }
-      if (toolName === 'detect_test_runner' || toolName === 'run_tests') {
-        return 'Running tests...';
-      }
-      if (toolName === 'run_command') {
-        return 'Running command...';
-      }
       if (toolName.startsWith('git_')) {
-        return 'Checking Git...';
-      }
-      if (toolName === 'write_file' || toolName === 'edit_file') {
-        return 'Updating files...';
+        return 'Checking Git diff...';
       }
       if (toolName === 'spawn_subagents') {
-        return 'Running parallel subagents...';
+        return 'Running parallel slop subagents...';
       }
       if (toolName === 'audit_ai_slop') {
-        return 'Auditing for AI code issues...';
+        return 'Auditing for AI code sloppiness...';
       }
-      return 'Working...';
+      if (toolName === 'map_product_surface') {
+        return 'Mapping high-risk surfaces...';
+      }
+      return 'Auditing...';
     }
 
     function formatErrorMessage(raw) {

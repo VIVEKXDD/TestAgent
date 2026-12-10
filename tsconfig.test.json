@@ -8,6 +8,9 @@
   },
   "include": [
     "src/tools/**/*.ts",
+    "src/slop/**/*.ts",
+    "src/testing/index.ts",
+    "src/testing/testingReportFormatters.ts",
     "src/agents/**/*.ts",
     "src/gemini/**/*.ts",
     "src/llm/**/*.ts",

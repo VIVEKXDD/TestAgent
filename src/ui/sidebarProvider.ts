@@ -2,13 +2,9 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { CodingOrchestrator } from '../agents/orchestrator.js';
 import { resolveProvider, type ProviderMode } from '../llm/providerFactory.js';
+import { SlopOrchestrator } from '../slop/slopOrchestrator.js';
 import { auditWorkspaceForAiSlop, type AuditReport } from '../tools/aiAuditTools.js';
-import { detectTestCommand } from '../tools/commandTools.js';
-import { computeDiffCoverage } from '../tools/diffCoverage.js';
-import { detectFlakyTests } from '../tools/flakyTestDetector.js';
-import { runDiffScopedMutationTest } from '../tools/mutationTesting.js';
 import { runGit } from '../tools/gitTools.js';
 import { toSarifReport } from '../tools/sarifExport.js';
 import type { ApprovalRequest } from '../tools/types.js';
@@ -22,7 +18,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   public static readonly viewId = 'multiAgentCoder.sidebar';
 
   private view?: vscode.WebviewView;
-  private orchestrator?: CodingOrchestrator;
+  private orchestrator?: SlopOrchestrator;
   private orchestratorKey?: string;
   private activeAbort?: AbortController;
   private pendingApprovals = new Map<string, (approved: boolean) => void>();
@@ -88,6 +84,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
         case 'auditLastChanges':
           await this.auditLastAgentChanges();
           break;
+        case 'exportSarif':
+          await this.exportLastAuditAsSarif();
+          break;
         case 'copyText':
           await vscode.env.clipboard.writeText(String(msg.text ?? ''));
           break;
@@ -128,7 +127,6 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       openAiBaseUrl: cfg.get<string>('openAiBaseUrl') || 'https://api.openai.com/v1',
       openAiModel: cfg.get<string>('openAiModel') || 'gpt-4o-mini',
       maxParallelSubagents: cfg.get<number>('maxParallelSubagents', 4),
-      autoApproveTests: cfg.get<boolean>('autoApproveTests', false),
       disabledRules: cfg.get<string[]>('disabledRules', []),
     };
   }
@@ -246,10 +244,6 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
   }
 
   private async requestApproval(req: ApprovalRequest): Promise<boolean> {
-    const { autoApproveTests } = this.getConfig();
-    if (req.toolName === 'run_tests' && autoApproveTests) {
-      return true;
-    }
     if (!this.view) {
       return false;
     }
@@ -311,207 +305,9 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     await this.handleDeterministicLocalScan('diff', diffBase);
   }
 
-  async runDiffCoverageCheck(): Promise<void> {
+  async runFullRepoScan(): Promise<void> {
     await vscode.commands.executeCommand('multiAgentCoder.sidebar.focus');
-    const folder = vscode.workspace.workspaceFolders?.[0];
-    if (!folder) {
-      await this.view?.webview.postMessage({
-        type: 'error',
-        message: 'Open a project folder in VS Code first so TestAgent has a workspace.',
-      });
-      return;
-    }
-
-    await this.view?.webview.postMessage({ type: 'status', message: 'Checking changed-code coverage...' });
-    try {
-      let report = await computeDiffCoverage(folder.uri.fsPath);
-      if (!report.coverageAvailable && report.suggestedCoverageCommand) {
-        report = await computeDiffCoverage(folder.uri.fsPath, {
-          runCoverage: true,
-          ctx: {
-            rootDir: folder.uri.fsPath,
-            agentId: 'coverage',
-            requestApproval: (req) => this.requestApproval(req),
-          },
-        });
-      }
-
-      const lines: string[] = [`### Changed-Code Coverage Report (base: \`${report.diffBase}\`)`, ''];
-      if (!report.coverageAvailable) {
-        lines.push(report.note || 'No coverage report available.');
-      } else {
-        lines.push(`- **Coverage Source:** \`${report.coverageSource}\``);
-        lines.push(
-          `- **Changed-Line Coverage:** ${
-            report.diffCoveragePercent !== null
-              ? `\`${report.diffCoveragePercent}%\` (${report.coveredChangedLines}/${report.totalChangedLines} changed lines covered)`
-              : 'No tracked changed source lines'
-          }`
-        );
-        if (report.overallCoveragePercent !== null) {
-          const deltaStr =
-            report.coverageDeltaPercent !== undefined && report.coverageDeltaPercent !== null
-              ? ` (${report.coverageDeltaPercent >= 0 ? '+' : ''}${report.coverageDeltaPercent}% vs ${report.diffBase})`
-              : '';
-          lines.push(`- **Overall Coverage:** \`${report.overallCoveragePercent}%\`${deltaStr}`);
-        }
-        if (report.files.length > 0) {
-          lines.push('', '#### Uncovered Changed Code');
-          for (const f of report.files) {
-            const firstLine = f.uncoveredLines[0] ?? 1;
-            const loc = f.uncoveredLines.length > 0 ? `${f.file}:${firstLine}` : f.file;
-            const fnPart =
-              f.uncoveredFunctions.length > 0
-                ? `; uncovered functions: ${f.uncoveredFunctions.map((fn) => `\`${fn.name}\``).join(', ')}`
-                : '';
-            const brPart =
-              f.uncoveredBranchLines.length > 0
-                ? `; uncovered branch lines: ${f.uncoveredBranchLines.slice(0, 6).join(', ')}`
-                : '';
-            lines.push(
-              `- \`${loc}\` — **${f.coveragePercent}%** (${f.changedLinesCovered}/${f.changedLinesTotal} lines)${
-                f.uncoveredLines.length > 0 ? ` — uncovered lines: ${f.uncoveredLines.slice(0, 12).join(', ')}` : ''
-              }${fnPart}${brPart}`
-            );
-          }
-        }
-      }
-
-      await this.view?.webview.postMessage({
-        type: 'assistant_message',
-        text: lines.join('\n'),
-      });
-    } catch (err: unknown) {
-      await this.view?.webview.postMessage({
-        type: 'error',
-        message: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  async runFlakyTestCheck(): Promise<void> {
-    await vscode.commands.executeCommand('multiAgentCoder.sidebar.focus');
-    const folder = vscode.workspace.workspaceFolders?.[0];
-    if (!folder) {
-      await this.view?.webview.postMessage({
-        type: 'error',
-        message: 'Open a project folder in VS Code first so TestAgent has a workspace.',
-      });
-      return;
-    }
-
-    await this.view?.webview.postMessage({ type: 'status', message: 'Running flaky test check...' });
-    try {
-      const report = await detectFlakyTests({
-        rootDir: folder.uri.fsPath,
-        runs: 3,
-        ctx: {
-          rootDir: folder.uri.fsPath,
-          agentId: 'flaky-check',
-          requestApproval: (req) => this.requestApproval(req),
-          onEvent: (event) => {
-            void this.view?.webview.postMessage(event);
-          },
-        },
-      });
-
-      if ('error' in report) {
-        await this.view?.webview.postMessage({ type: 'error', message: report.error });
-        return;
-      }
-
-      const lines: string[] = [
-        `### Flaky Test Report (\`${report.command}\` — ${report.runsExecuted} runs)`,
-        '',
-        `- **Pass / Fail:** ${report.passCount} passed, ${report.failCount} failed (${report.overallFailureRatePercent}% failure rate)`,
-        `- **Status:** ${report.isFlaky ? '**FLAKY BEHAVIOR DETECTED**' : 'Consistent across runs'}`,
-      ];
-      if (report.flakyTests.length > 0) {
-        lines.push('', '#### Inconsistent Tests');
-        for (const ft of report.flakyTests) {
-          lines.push(`- \`${ft.name}\`: failed ${ft.failures}/${ft.totalRuns} runs (${ft.failureRatePercent}%)`);
-        }
-      }
-      if (report.smells.length > 0) {
-        lines.push('', '#### Timing & Non-Determinism Smells');
-        for (const s of report.smells.slice(0, 20)) {
-          lines.push(`- \`${s.file}:${s.line}\` [${s.kind}]: ${s.message}`);
-        }
-      }
-
-      await this.view?.webview.postMessage({
-        type: 'assistant_message',
-        text: lines.join('\n'),
-      });
-    } catch (err: unknown) {
-      await this.view?.webview.postMessage({
-        type: 'error',
-        message: err instanceof Error ? err.message : String(err),
-      });
-    }
-  }
-
-  async runMutationTestCheck(): Promise<void> {
-    await vscode.commands.executeCommand('multiAgentCoder.sidebar.focus');
-    const folder = vscode.workspace.workspaceFolders?.[0];
-    if (!folder) {
-      await this.view?.webview.postMessage({
-        type: 'error',
-        message: 'Open a project folder in VS Code first so TestAgent has a workspace.',
-      });
-      return;
-    }
-
-    await this.view?.webview.postMessage({ type: 'status', message: 'Running diff-scoped mutation test...' });
-    try {
-      const report = await runDiffScopedMutationTest({
-        rootDir: folder.uri.fsPath,
-        ctx: {
-          rootDir: folder.uri.fsPath,
-          agentId: 'mutation',
-          requestApproval: (req) => this.requestApproval(req),
-        },
-      });
-
-      if ('error' in report) {
-        await this.view?.webview.postMessage({ type: 'error', message: report.error });
-        return;
-      }
-
-      const lines: string[] = [
-        `### Diff-Scoped Mutation Test Report (\`${report.tool}\`)`,
-        '',
-        `- **Target Files:** ${report.targetFiles.length > 0 ? report.targetFiles.map((f) => `\`${f}\``).join(', ') : 'None'}`,
-      ];
-      if (!report.installed) {
-        lines.push(`- **Status:** ${report.note || 'Mutation engine not installed.'}`);
-      } else if (report.mutationScorePercent !== null) {
-        lines.push(`- **Mutation Score:** \`${report.mutationScorePercent}%\``);
-        lines.push(
-          `- **Mutants:** ${report.killedCount} killed, ${report.survivedCount} survived, ${report.noCoverageCount} uncovered, ${report.timeoutCount} timed out`
-        );
-        if (report.survivedMutants.length > 0) {
-          lines.push('', '#### Survived / Uncovered Mutants');
-          for (const m of report.survivedMutants.slice(0, 30)) {
-            lines.push(
-              `- \`${m.file}:${m.line}\` **[${m.status}]** \`${m.mutatorName}\`${m.replacement ? ` (replacement: \`${m.replacement}\`)` : ''}`
-            );
-          }
-        }
-      } else if (report.note) {
-        lines.push(`- **Note:** ${report.note}`);
-      }
-
-      await this.view?.webview.postMessage({
-        type: 'assistant_message',
-        text: lines.join('\n'),
-      });
-    } catch (err: unknown) {
-      await this.view?.webview.postMessage({
-        type: 'error',
-        message: err instanceof Error ? err.message : String(err),
-      });
-    }
+    await this.handleDeterministicLocalScan('full');
   }
 
   async exportLastAuditAsSarif(): Promise<void> {
@@ -558,14 +354,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
     await this.view?.webview.postMessage({ type: 'status', message: 'Running instant local audit (no AI)...' });
     try {
       const cfg = this.getConfig();
-      const [runner, audit] = await Promise.all([
-        detectTestCommand(folder.uri.fsPath),
-        auditWorkspaceForAiSlop(folder.uri.fsPath, {
-          scope,
-          diffBase,
-          disabledRules: cfg.disabledRules,
-        }),
-      ]);
+      const audit = await auditWorkspaceForAiSlop(folder.uri.fsPath, {
+        scope,
+        diffBase,
+        disabledRules: cfg.disabledRules,
+      });
 
       this.lastAuditReport = audit;
       this.publishDiagnostics(folder.uri.fsPath, audit);
@@ -580,15 +373,11 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
       });
 
       const lines: string[] = [
-        `### Instant Local Audit Report (Zero-AI Scan — scope: \`${audit.effectiveScope}\`${diffBase ? `, base: \`${diffBase}\`` : ''})`,
+        `### Instant Sloppiness Audit Report (Zero-AI Scan — scope: \`${audit.effectiveScope}\`${diffBase ? `, base: \`${diffBase}\`` : ''})`,
         '',
         `- **Sloppiness Score:** \`${audit.sloppiness.score.toFixed(1)} / 10\` (**${audit.sloppiness.label}**)`,
         `- **Code Cleanliness:** \`${audit.sloppiness.cleanlinessScore.toFixed(1)} / 10\``,
-        `- **Detected Test Runner:** ${runner.detected ? `\`${runner.command}\` (${runner.framework})` : 'None detected'}`,
       ];
-      if (runner.diagnosticScripts && runner.diagnosticScripts.length > 0) {
-        lines.push(`- **Diagnostic Scripts:** ${runner.diagnosticScripts.map((s) => `\`${s}\``).join(', ')}`);
-      }
       lines.push(`- **Source Files Scanned:** ${audit.scannedFiles} (of ${audit.totalDiscoveredFiles} workspace files)`);
       if (audit.truncationWarning) {
         lines.push(`- **Partial Scan Warning:** ${audit.truncationWarning}`);
@@ -656,7 +445,7 @@ export class SidebarProvider implements vscode.WebviewViewProvider {
 
     const cacheKey = `${folder.uri.fsPath}|${resolved.cacheKey}|${cfg.maxParallelSubagents}`;
     if (!this.orchestrator || this.orchestratorKey !== cacheKey) {
-      this.orchestrator = new CodingOrchestrator({
+      this.orchestrator = new SlopOrchestrator({
         modelClient: resolved.client,
         model: resolved.model,
         subagentModel: resolved.subagentModel,
